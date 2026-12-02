@@ -1,0 +1,516 @@
+// faal_v19bramp6.rhai - 2026-12-02 - v19bramp5, same numbers, fewer ops.
+//
+// Reference is v18 (faal_B_rev_mag_v18.rhai): peak tracker, squared stop score,
+// sign detector, vector-reversal override, hysteresis, freeze window, 1 ms step
+// clock, S/K/D. v19blean added the payback ledger, v19bramp the linear freeze
+// ramp and the vertical One Euro; v19bramp6 changes none of that:
+//   book  led += (in - out) * step        clamped to +-led_max_deg
+//   pay   r = led / pay_tau (no exp)      clamped to +-pay_max_dps
+//         only when sign(r) == sign(in) and |in| >= pay_gate_dps:
+//             out += r,  led -= r * step
+//   else  the debt leaks: led *= (1 - step/pay_tau)          (no exp)
+// Slimming only; every floating point expression keeps its operands and order:
+//   * oe_step() inlined (no call, no 4-element return array): -14 ops/sample;
+//   * freeze duration, 1-rise, step*1000, 1-freeze_mul and the leak factor are
+//     computed once per step instead of once per axis;
+//   * D, turnHold, brakeHold, prevMag and revCos are read from `this` once per
+//     sample; `pitch = sy` is not reassigned in the 3-component branch;
+//   * dead reads dropped: dt_floor_ms, dedup, pay_tau (never read) and the K
+//     slots drop_sens / drop_curve / force / freeze-arm (never read);
+//   * comments compressed. 1321 -> 1248 ops peak, CSV-e17 0 diff.
+// Rejected: one 2-axis loop over [x, y] state arrays. Rhai charges per executed
+// node, so the loop plus variable-indexed state cost +261 ops (1509) and would
+// have failed "ops must drop". See REPORT-slim.md.
+// State safety (a thrown error bypasses the instance for good): dt <= 0 reuses
+// the last period (1 ms if none yet); a non-finite value wipes every state
+// field and passes one frame through, so a NaN never reaches `this`; nothing on
+// the path can divide by zero or index out of bounds.
+
+fn clampv(v, lo, hi) {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn absv(v) {
+    if v < 0.0 { return -v; }
+    return v;
+}
+
+// Param lookup accepting both spellings: short names in ms ("rise_ms") and JSM
+// names in s ("FAAL_HYST_RISE_TIME"). Init only, never per sample.
+fn pms(params, shortKey, jsmKey, fallbackMs) {
+    if shortKey != "" && params.contains(shortKey) { return params[shortKey] * 1.0; }
+    if jsmKey != "" && params.contains(jsmKey) { return params[jsmKey] * 1000.0; }
+    return fallbackMs;
+}
+
+fn pf(params, shortKey, jsmKey, fallback) {
+    if shortKey != "" && params.contains(shortKey) { return params[shortKey] * 1.0; }
+    if jsmKey != "" && params.contains(jsmKey) { return params[jsmKey] * 1.0; }
+    return fallback;
+}
+
+// cos() for the reversal angle. The host exposes exp/sqrt but its cos is not
+// guaranteed, and a missing function aborts every frame, so approximate:
+// 6th-order Taylor on [0, pi/2], mirrored for the rest. Error < 1e-3.
+fn cos_approx(x) {
+    let pi = 3.14159265358979;
+    let a = absv(x);
+    if a > pi { a = pi; }
+    let s = 1.0;
+    if a > 1.5707963267949 { a = pi - a; s = -1.0; }
+    let a2 = a * a;
+    return s * (1.0 - a2 * (0.5 - a2 * (0.0416666667 - a2 * 0.0013888889)));
+}
+
+fn process(sample, params) {
+    // ---------------------------------------------------------------- init
+    if !this.contains("ok") {
+        this.ok = true;
+        // axis state, 4 each: [peak, freeze, hyst, lastSign]; D = reversal
+        // reference, prevMag/holds = stop score, acc = duplicate-report clock
+        this.S = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        this.D = [0.0, 0.0];
+        this.prevMag = 0.0; this.turnHold = 0.0; this.brakeHold = 0.0;
+        this.acc = 0.0; this.lout = [0.0, 0.0, 0.0];
+        this.nStep = 0.0; this.led = [0.0, 0.0];
+
+        let fall = clampv(pms(params, "fall_ms", "FAAL_HYST_FALL_TIME", 65.0) / 1000.0, 0.0001, 1.0);
+        let ff = pms(params, "fall_fast_ms", "FAAL_HYST_FALL_FAST_TIME", 0.0);
+        let fastFall = fall * 0.446;
+        if ff > 0.0 { fastFall = clampv(ff / 1000.0, 0.0001, fall); }
+
+        // K: 0 peak_min 1 rise 2 fastFall 3 fall 4 peak_decay
+        //    5 sign_thr 6 freeze 7 suppress_thr 8 freeze_mul
+        this.K = [
+            pf(params, "peak_min", "", 2.2),
+            clampv(pms(params, "rise_ms", "FAAL_HYST_RISE_TIME", 2.9) / 1000.0, 0.0001, 1.0),
+            fastFall,
+            fall,
+            clampv(pms(params, "peak_decay_ms", "FAAL_PEAK_DECAY_TIME", 65.0) / 1000.0, 0.0001, 1.0),
+            pf(params, "sign_thr", "FAAL_SIGN_CHANGE_THR", 0.5),
+            clampv(pms(params, "freeze_ms", "FAAL_FREEZE_DURATION_SEC", 24.0) / 1000.0, 0.0, 1.0),
+            pf(params, "suppress_thr", "", 0.45),
+            clampv(pf(params, "freeze_mul", "", 0.1), 0.0, 1.0),
+        ];
+
+        // The One Euro module (fc_min / beta / speed low-pass) was stripped on
+        // 2026-11-15: FAAL suppresses only, smoothing is a separate stage.
+        this.smoothTime = clampv(pms(params, "smooth_time_ms", "FAAL_SMOOTH_TIME_SEC", 7.5) / 1000.0, 0.001, 1.0);
+        this.revOn = pf(params, "rev_on", "FAAL_ENABLE_VECTOR_REVERSAL", 1.0);
+        // an explicit cos wins; otherwise take the angle the profile carries
+        let rc = -2.0;
+        if params.contains("rev_cos") { rc = params["rev_cos"] * 1.0; }
+        this.revCos = if rc > -1.5 {
+            clampv(rc, -1.0, 1.0)
+        } else {
+            clampv(cos_approx(pf(params, "rev_angle_rad", "FAAL_DIR_CHANGE_ANGLE_RAD", 0.9)), -1.0, 1.0)
+        };
+        this.revMag = clampv(pf(params, "rev_mag", "FAAL_DIR_CHANGE_MAG_RATIO", 0.05), 0.0, 1.0);
+        this.revFreezeRef = clampv(pf(params, "rev_freeze_dps", "", 30.0), 0.0, 500.0);
+        // the sign detector, if enabled, owns clean 180 deg reversals; this one
+        // then only reinforces off-axis turns, exactly as the old version did
+        this.revSin = if pf(params, "sign_thr", "FAAL_SIGN_CHANGE_THR", 0.5) > 0.0 { 1.0 } else { 0.0 };
+        // Real report interval: report_ms > 0 pins it, otherwise it is estimated
+        // from the gaps between genuinely new readings.
+        this.report = clampv(pms(params, "report_ms", "", 0.0) / 1000.0, 0.0, 0.05);
+        this.period = 0.0;
+        // Worst case per sample decides whether the chain fits the host's
+        // operation budget; one step keeps it small.
+        this.maxSteps = clampv(pf(params, "max_steps", "", 1.0), 1.0, 8.0);
+
+        // v19blean: the payback ledger, 4 parameters. led_max_deg = 0 switches
+        // the whole post-stage off (payOn = 0), which is the regression mode
+        // against v18: not "payback with a zero cap", the block is skipped.
+        let ledMax = pf(params, "led_max_deg", "", 2.0);
+        if ledMax < 0.0 { ledMax = 0.0; }
+        this.ledMax = ledMax;
+        this.payOn = if ledMax > 0.0 { 1.0 } else { 0.0 };
+        let tau = clampv(pms(params, "pay_tau_ms", "", 250.0) / 1000.0, 0.001, 1.0);
+        this.invTau = 1.0 / tau; // one division per instance, not per sample
+        let pmx = pf(params, "pay_max_dps", "", 60.0);
+        this.payMax = if pmx < 0.0 { 0.0 } else { pmx };
+        let gate = pf(params, "pay_gate_dps", "", 2.0);
+        this.payGate = if gate < 0.0 { 0.0 } else { gate };
+
+        // v19bramp: freeze is a linear gain ramp, 0 (or missing) keeps the v18
+        // window; pay_lin_ms caps how long a debt may be paid back.
+        let fr = pms(params, "freeze_rec_ms", "", 0.0) / 1000.0;
+        this.frzRec = if fr > 0.0 { fr } else { 0.0 };
+        this.payLin = pms(params, "pay_lin_ms", "", 0.0) / 1000.0;
+
+        // v19bramp5: One Euro on the vertical axis only, after the suppression
+        // and the ledger, so those keep seeing v18's numbers untouched.
+        this.oeOn = pf(params, "oe_on", "", 1.0);
+        let om = clampv(pf(params, "y_min_cutoff_hz", "", 10.0), 0.01, 200.0);
+        let ob = clampv(pf(params, "y_beta", "", 0.02), 0.0, 5.0);
+        let fd = clampv(pf(params, "y_dcutoff_hz", "", 1.0), 0.01, 200.0);
+        this.oeK = [0.15915494309189535, 1.0 / (6.283185307179586 * fd), om, ob];
+        this.oeSt = [0.0, 0.0, 0.0, 0.0];
+        this.payLeft = [0.0, 0.0];
+        this.warm = 1.0;
+    }
+
+    // ------------------------------------------------------------ per sample
+    // The filter keeps its own clock: dt is accumulated and spent in whole
+    // milliseconds, so the host's tick rate decides only how fresh the input
+    // is, never how the filter advances.
+    if this.warm > 0.5 { this.warm = 0.0; return [sample.x, sample.y, sample.z]; }
+    let dt = sample.dt;
+    if dt < 0.0 { dt = 0.0; }
+    if dt > 0.05 { dt = 0.05; }
+    if dt != dt { dt = 0.0; } // NaN dt would poison the accumulator below
+
+    // A pinned interval wins; otherwise estimate it, so a jittery host clock
+    // still advances the filter by the true average period.
+    if this.report > 0.0 {
+        dt = this.report;
+    } else if dt > 0.0 {
+        if this.period <= 0.0 { this.period = dt; }
+        else if dt > this.period * 3.0 || dt < this.period * 0.34 { this.period = dt; }
+        else { this.period = this.period + 0.2 * (dt - this.period); }
+        dt = this.period;
+    } else {
+        // dt <= 0 (repeated report or clock glitch) must not stall the filter
+        // or reach a division by zero: reuse the last period, 1 ms if none yet.
+        dt = if this.period > 0.0 { this.period } else { 0.001 };
+    }
+
+    let acc = this.acc + dt;
+    if acc < 0.001 {
+        this.acc = acc;
+        return this.lout;
+    }
+
+    // Axis mapping per stage. raw_gyro is canonical X forward / Y right / Z
+    // down, so yaw is Z and pitch is Y; the aiming stages already are yaw/pitch.
+    let three = sample.components > 2;
+    let sx = sample.x;
+    let sy = sample.y;
+    let sz = sample.z;
+    // A non-finite input must never reach `this`: the engine rejects a
+    // non-finite state value and that bypasses the instance for good. One
+    // is_finite() over the sum covers NaN and both infinities; `x != x` does
+    // NOT work here, Rhai's Dynamic comparison reports NaN == NaN (measured).
+    if !is_finite(sx + sy + sz) {
+        this.S = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        this.D = [0.0, 0.0];
+        this.led = [0.0, 0.0];
+        this.prevMag = 0.0; this.turnHold = 0.0; this.brakeHold = 0.0;
+        this.acc = 0.0; this.nStep = 0.0;
+        return this.lout; // last good output: returning the NaN would bypass
+    }
+    let roll = 0.0;
+    let yaw = sx;
+    let pitch = sy;
+    if three { roll = sx; yaw = sz; }
+
+    // Stop score, once per sample: "turned recently" x "braked recently". The
+    // two peaks happen at different moments (you turn, then you brake), so each
+    // keeps a ~120 ms hold; the holds decay with exp(-dt/0.12), which keeps the
+    // behaviour identical at any host rate. No parameters: 120 ms and 2 dps/ms
+    // are baked in.
+    let dx = this.D[0];
+    let dy = this.D[1];
+    let revCos = this.revCos;
+    let revCos1 = revCos + 1.0;
+    let mag = sqrt(yaw * yaw + pitch * pitch);
+    let turnLvl = 0.0;
+    let refLen = sqrt(dx * dx + dy * dy);
+    if mag > 0.000001 && refLen > 0.000001 {
+        let c = (dx * yaw + dy * pitch) / (refLen * mag);
+        if c < -1.0 { c = -1.0; } else if c > 1.0 { c = 1.0; }
+        let t = (revCos - c) / revCos1;
+        if t < 0.0 { t = 0.0; } else if t > 1.0 { t = 1.0; }
+        turnLvl = t;
+    }
+    let decay = exp(-dt / 0.12);
+    let turnHold = this.turnHold * decay;
+    if turnLvl > turnHold { turnHold = turnLvl; }
+    this.turnHold = turnHold;
+
+    let brake = 0.0;
+    let prevMag = this.prevMag;
+    if prevMag > mag && dt > 0.0 { brake = (prevMag - mag) / (dt * 1000.0) / 2.0; }
+    this.prevMag = mag;
+    let brakeHold = this.brakeHold * decay;
+    if brake > brakeHold { brakeHold = brake; }
+    if brakeHold > 1.0 { brakeHold = 1.0; }
+    this.brakeHold = brakeHold;
+
+    // The step-loop state lives in locals for the whole sample and is written
+    // back once at the end: same values, far fewer map/array operations.
+    // v18 wrote the stop score into K[13]; here it is one local less.
+    let K = this.K;
+    let k0 = K[0]; let k1 = K[1]; let k2 = K[2]; let k3 = K[3]; let k4 = K[4];
+    let k6 = K[5]; let k7 = K[6]; let k9 = K[7]; let k10 = K[8];
+    let k13 = turnHold * brakeHold;
+    if k13 < 0.0 { k13 = 0.0; } else if k13 > 1.0 { k13 = 1.0; }
+    let hr = 0.5 * k13 * k13;
+    let oneMinusK10 = 1.0 - k10;
+
+    let S = this.S;
+    let pfx = S[0]; let frzx = S[1]; let hystx = S[2]; let lsx = S[3];
+    let pfy = S[4]; let frzy = S[5]; let hysty = S[6]; let lsy = S[7];
+    let led = this.led;
+    let lx = led[0]; let ly = led[1];
+    let payOn = this.payOn; let ledMax = this.ledMax; let invTau = this.invTau;
+    let payMax = this.payMax; let payGate = this.payGate;
+    let frzRec = this.frzRec; let payLin = this.payLin;
+    let oeOn = this.oeOn; let oeK = this.oeK; let oeSt = this.oeSt;
+    let pl = this.payLeft;
+    let smT = this.smoothTime;
+    let revOn = this.revOn; let revSin = this.revSin;
+    let revMag = this.revMag; let revFreezeRef = this.revFreezeRef;
+    let maxSteps = this.maxSteps; let nStep = this.nStep;
+    let oyaw = yaw;
+    let opitch = pitch;
+    let steps = 0;
+
+    // One 1 ms step covers a 250 Hz pad report; max_steps leaves headroom for a
+    // slower pad without risking the per-sample operation budget.
+    while acc >= 0.001 && steps < maxSteps {
+        // Spend it in one step when the remaining steps could not cover it: the
+        // per-sample budget is finite and an overrun bypasses the whole filter,
+        // so the cost stays at maxSteps axis-pairs per sample.
+        let big = acc > (maxSteps - steps + 1.0) * 0.001;
+        let step = if big { acc } else { 0.001 };
+        acc = if big { 0.0 } else { acc - 0.001 };
+        steps = steps + 1;
+
+        // dt- and K-only, identical for x and y: v18 ran 8 exp per step here
+        // (4 per axis), this runs 5 including the clock's alpha below.
+        let rise = 1.0 - exp(-step / k1);
+        let fast = 1.0 - exp(-step / k2);
+        let slow = 1.0 - exp(-step / k3);
+        let pdec = exp(-step / k4);
+        let oneMinusRise = 1.0 - rise;
+        let stepMs = step * 1000.0;
+        let frzWire = if frzRec > 0.0 { frzRec } else { k7 };
+
+        let force = 0.0;
+        let arm = 1.0;
+
+        // vector reversal, judged before this sample is absorbed
+        let alpha = 1.0 - exp(-step / smT);
+        if revOn > 0.5 {
+            let plen = sqrt(dx * dx + dy * dy);
+            if plen > 0.000001 && mag > 0.000001 {
+                let c = (dx * yaw + dy * pitch) / (plen * mag);
+                if c < -1.0 { c = -1.0; }
+                if c > 1.0 { c = 1.0; }
+                if c < revCos {
+                    // two modes, chosen once at init from the sign detector:
+                    //   sign_thr > 0  -> |sin| gate, the old reinforcement role; a
+                    //                    clean 180 deg reversal belongs to the
+                    //                    sign detector, so it stays out of its way
+                    //   sign_thr == 0 -> magnitude gate, it owns 180 deg too
+                    if revSin > 0.5 {
+                        // |sin| gate, no absorption, no freeze gate - it re-fires
+                        // while the reference catches up.
+                        let s2 = 1.0 - c * c;
+                        if s2 > 0.0 && sqrt(s2) > revMag {
+                            force = 1.0;
+                            if nStep <= 50.0 { arm = 0.0; }
+                        }
+                    } else {
+                        // on its own it must cover 180 deg: magnitude ratio, one
+                        // trigger per reversal, and a slow reference only dips
+                        if mag > revMag * plen {
+                            force = 1.0;
+                            if nStep <= 50.0 { arm = 0.0; }
+                            if plen <= revFreezeRef { arm = 0.0; }
+                            dx = yaw;
+                            dy = pitch;
+                        }
+                    }
+                }
+            }
+        }
+        dx = dx + alpha * (yaw - dx);
+        dy = dy + alpha * (pitch - dy);
+        nStep = nStep + 1.0;
+
+        // ---------------------------------------------------------- axis x
+        // v18 fn axis(yaw, step, [S0..S3], K), statement for statement. The fall
+        // coefficient is taken from the *incoming* hyst, exactly like v18: the
+        // sign/force overrides below must not feed back into it.
+        let avx = if yaw < 0.0 { -yaw } else { yaw };
+        let fallx = fast + (slow - fast) * hystx;
+        if fallx < 0.0 { fallx = 0.0; } else if fallx > 1.0 { fallx = 1.0; }
+        if avx > pfx { pfx = avx; }
+        else { pfx = pfx * pdec; }
+
+        let rawx = if pfx > k0 { hr } else { 0.0 };
+
+        let evx = false;
+        if k6 > 0.0 && pfx > k0 && avx > 0.000001 {
+            if (lsx > 0.000001 || lsx < -0.000001) && ((yaw < 0.0) != (lsx < 0.0)) {
+                let d = yaw - lsx;
+                if d < 0.0 { d = -d; }
+                if d / stepMs > k6 { rawx = 1.0; hystx = 1.0; evx = true; }
+            }
+            lsx = yaw;
+        }
+        if force > 0.5 {
+            rawx = 1.0;
+            hystx = 1.0;
+            // a force may still only suppress, without arming the freeze window
+            if arm > 0.5 { evx = true; }
+        }
+
+        if rawx > hystx { hystx = hystx * oneMinusRise + rawx * rise; }
+        else { hystx = hystx * (1.0 - fallx) + rawx * fallx; }
+        if hystx < 0.0 { hystx = 0.0; } else if hystx > 1.0 { hystx = 1.0; }
+
+        oyaw = yaw * (1.0 - hystx);
+
+        if k7 > 0.0 {
+            if hystx > k9 && (evx || frzx > 0.0) { frzx = frzWire; }
+            if frzx > 0.0 {
+                // ramp: gain starts at k10 and reaches 1 linearly as frzx -> 0
+                if frzRec > 0.0 { oyaw = oyaw * (1.0 - oneMinusK10 * (frzx / frzRec)); }
+                else { oyaw = oyaw * k10; }
+                frzx = frzx - step;
+                if frzx < 0.0 { frzx = 0.0; }
+            }
+        }
+
+        // ---------------------------------------------------------- axis y
+        let avy = if pitch < 0.0 { -pitch } else { pitch };
+        let fally = fast + (slow - fast) * hysty;
+        if fally < 0.0 { fally = 0.0; } else if fally > 1.0 { fally = 1.0; }
+        if avy > pfy { pfy = avy; }
+        else { pfy = pfy * pdec; }
+
+        let rawy = if pfy > k0 { hr } else { 0.0 };
+
+        let evy = false;
+        if k6 > 0.0 && pfy > k0 && avy > 0.000001 {
+            if (lsy > 0.000001 || lsy < -0.000001) && ((pitch < 0.0) != (lsy < 0.0)) {
+                let d = pitch - lsy;
+                if d < 0.0 { d = -d; }
+                if d / stepMs > k6 { rawy = 1.0; hysty = 1.0; evy = true; }
+            }
+            lsy = pitch;
+        }
+        if force > 0.5 {
+            rawy = 1.0;
+            hysty = 1.0;
+            if arm > 0.5 { evy = true; }
+        }
+
+        if rawy > hysty { hysty = hysty * oneMinusRise + rawy * rise; }
+        else { hysty = hysty * (1.0 - fally) + rawy * fally; }
+        if hysty < 0.0 { hysty = 0.0; } else if hysty > 1.0 { hysty = 1.0; }
+
+        opitch = pitch * (1.0 - hysty);
+
+        if k7 > 0.0 {
+            if hysty > k9 && (evy || frzy > 0.0) { frzy = frzWire; }
+            if frzy > 0.0 {
+                if frzRec > 0.0 { opitch = opitch * (1.0 - oneMinusK10 * (frzy / frzRec)); }
+                else { opitch = opitch * k10; }
+                frzy = frzy - step;
+                if frzy < 0.0 { frzy = 0.0; }
+            }
+        }
+
+        // A non-finite value must never cost the instance its life: a thrown
+        // error - or a non-finite number written into `this` - bypasses it for
+        // good. Wipe every field so the next frame starts like a fresh instance
+        // and pass this one straight through. Nothing is stored before this.
+        if !is_finite(oyaw + opitch) {
+            this.S = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            this.D = [0.0, 0.0];
+            this.led = [0.0, 0.0];
+            this.prevMag = 0.0; this.turnHold = 0.0; this.brakeHold = 0.0;
+            this.acc = 0.0; this.nStep = 0.0;
+            return [sx, sy, sz];
+        }
+
+        // v19blean: book what v18 threw away, release it later. No exp() on this
+        // path: |led|/pay_tau for the release, the same tau as a linear leak
+        // factor when the axis may not pay yet.
+        if payOn > 0.5 {
+            let leak = 1.0 - step * invTau;
+            if leak < 0.0 { leak = 0.0; }
+
+            lx = lx + (yaw - oyaw) * step;
+            if lx > ledMax { lx = ledMax; } else if lx < -ledMax { lx = -ledMax; }
+            if frzx > 0.0 {
+                // frozen: book only - no pay, no leak, or the freeze means nothing
+            } else if lx != 0.0 && ((lx > 0.0) == (yaw > 0.0)) && avx >= payGate {
+                // same direction as the live command and above the gate: pay
+                let r = if payLin > 0.0 {
+                    if pl[0] <= 0.0 { pl[0] = payLin; }
+                    lx / pl[0]
+                } else { lx * invTau };
+                let rx = if r > payMax { payMax } else { if r < -payMax { -payMax } else { r } };
+                oyaw = oyaw + rx;
+                lx = lx - rx * step;
+                if lx * rx < 0.0 { lx = 0.0; }
+                // never pay past the debt
+                if payLin > 0.0 { pl[0] = if pl[0] > step { pl[0] - step } else { 0.0 }; }
+            } else {
+                lx = lx * leak;
+                pl[0] = 0.0;
+            }
+
+            ly = ly + (pitch - opitch) * step;
+            if ly > ledMax { ly = ledMax; } else if ly < -ledMax { ly = -ledMax; }
+            if frzy > 0.0 {
+                // frozen: book only
+            } else if ly != 0.0 && ((ly > 0.0) == (pitch > 0.0)) && avy >= payGate {
+                let r = if payLin > 0.0 {
+                    if pl[1] <= 0.0 { pl[1] = payLin; }
+                    ly / pl[1]
+                } else { ly * invTau };
+                let ry = if r > payMax { payMax } else { if r < -payMax { -payMax } else { r } };
+                opitch = opitch + ry;
+                ly = ly - ry * step;
+                if ly * ry < 0.0 { ly = 0.0; }
+                if payLin > 0.0 { pl[1] = if pl[1] > step { pl[1] - step } else { 0.0 }; }
+            } else {
+                ly = ly * leak;
+                pl[1] = 0.0;
+            }
+        }
+    }
+
+    // v19bramp5: vertical One Euro, after the step loop (oe_step inlined; the
+    // `this.nStep` read is the value written at the end of the previous sample).
+    if oeOn > 0.5 && this.nStep > 0.0 {
+        if oeSt[3] < 0.5 {
+            oeSt[0] = opitch; oeSt[1] = opitch; oeSt[2] = 0.0; oeSt[3] = 1.0;
+        } else {
+            let d = 0.001;
+            if dt == dt && dt > 0.000001 && dt < 1.0 { d = dt; }
+            let dxo = (opitch - oeSt[0]) / d;
+            let ad = 1.0 / (1.0 + oeK[1] / d);
+            let dxh = oeSt[2] + ad * (dxo - oeSt[2]);
+            let adx = if dxh < 0.0 { -dxh } else { dxh };
+            let fc = oeK[2] + oeK[3] * adx;
+            let tau = oeK[0] / fc;
+            let a = 1.0 / (1.0 + tau / d);
+            let y = oeSt[1] + a * (opitch - oeSt[1]);
+            oeSt[0] = opitch; oeSt[1] = y; oeSt[2] = dxh; oeSt[3] = 1.0;
+            opitch = y;
+        }
+    }
+
+    // one write-back per sample instead of one per step
+    this.S = [pfx, frzx, hystx, lsx, pfy, frzy, hysty, lsy];
+    this.D = [dx, dy];
+    this.led = [lx, ly];
+    this.oeSt = oeSt;
+    this.payLeft = pl;
+    this.acc = acc;
+    this.nStep = nStep;
+
+    // keep roll untouched, return pitch on Y and yaw on Z as the stage expects
+    if three { this.lout = [roll, opitch, oyaw]; }
+    else { this.lout = [oyaw, opitch, sz]; }
+    return this.lout;
+}

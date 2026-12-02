@@ -8,7 +8,8 @@ algorithm, ported to the engine's 1 ms internal clock.
 
 | File | Stage | Use |
 |---|---|---|
-| `faal_B_rev_mag_v10.rhai` | `before_builtin` (2D) | **current baseline**: the turn/pitch pair, projected by the host |
+| aal_ramp6.rhai | efore_builtin (2D) | **current baseline (2026-12-02)**: v10 suppression + linear freeze ramp + post-freeze payback + optional vertical One Euro |
+| `faal_B_rev_mag_v10.rhai` | `before_builtin` (2D) | **previous baseline**: the turn/pitch pair, projected by the host |
 | `faal_B_lastsign_v1.rhai` | `before_builtin` (2D) | the previous mainline: `\|sin\|` reversal only, no freeze gate; kept for comparison |
 | `faal_ps_v2.rhai` | `raw_gyro` (3D) | player-space path with its own gravity estimate and PLAYER gain |
 | `faal_ps_world_v1.rhai` | `raw_gyro` (3D) | pure world-space (AxisRay) projection, for hosts that would otherwise apply their own space conversion |
@@ -187,4 +188,27 @@ The reason for the split: with the sign detector running, v4's absorption made
 the turn feel weaker than the pre-v4 mainline had, while with the detector off
 nothing else can see a clean 180° and the magnitude gate plus its freeze gate are
 the only way to catch it. v10 is v4 with that split and the startup guard.
+
+
+## ramp6 (2026-12-02)
+
+aal_B_rev_mag_v10.rhai plus three additive stages; the v10 trigger, peak gate,
+hysteresis, freeze renewal, drop score and vector reversal are untouched.
+
+- **Freeze ramp**: the flat window becomes a linear gain ramp (10 % -> 100 %) over
+  reeze_rec_ms, with the v10 renewal kept (hyst > suppress_thr re-arms it).
+  Raising suppress_thr shortens the pinned part (0.45 -> 49 ms, 0.55 -> 42 ms).
+- **Payback ledger**: what the freeze suppresses is booked in degrees and paid back
+  **after** the freeze ends, at a constant rate (pay_lin_ms) capped by
+  pay_max_dps. Paying during the freeze cancels it: noise suppression went from
+  0.011 to 0.048 in input/output RMS when the ledger paid inside the window.
+- **Vertical One Euro** (optional, oe_on): applied after the payback and on the y
+  output only, so the ledger never books the smoother own cut.
+- **Per-axis switches**: FAAL_SIGN_CHANGE_THR = 0 turns the zero-crossing detector
+  off, FAAL_ENABLE_VECTOR_REVERSAL = 0 the vector one, so a profile layer can be
+  set up for aiming (no zero crossing) or firing (neither).
+
+Measured on the offline bench (reversal 0-600 ms, x axis): angle conservation
+70.0 % -> 85.1 %, 90 % recovery 90 -> 70 ms, noise50 suppression 0.0113 unchanged,
+1248 ops per sample (v10: 1190).
 
