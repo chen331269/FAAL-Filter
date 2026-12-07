@@ -409,3 +409,8 @@ fn process(sample, params) {
     ];
     return this.lout;
 }
+
+// ── 许可 ─────────────────────────────────────────────
+// Copyright (c) 2026 chen331269
+// MIT License — 全文见 https://github.com/chen331269/FAAL-Filter/blob/main/LICENSE
+// ─────────────────────────────────────────────────────
