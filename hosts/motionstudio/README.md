@@ -8,14 +8,15 @@ algorithm, ported to the engine's 1 ms internal clock.
 
 | File | Stage | Use |
 |---|---|---|
-| aal_ramp6.rhai | efore_builtin (2D) | **current baseline (2026-12-02)**: v10 suppression + linear freeze ramp + post-freeze payback + optional vertical One Euro |
+| `faal_v19bramp13.rhai` | `before_builtin` (2D) | **current baseline (2026-12-11)**: v19bramp6 + smoothstep payback + linear 83 ms freeze recovery + optional two-phase freeze envelope (`freeze_in_ms`); per-layer params in `params/` |
+| aal_ramp6.rhai | efore_builtin (2D) | previous baseline (2026-12-02): v10 suppression + linear freeze ramp + post-freeze payback + optional vertical One Euro |
 | `faal_B_rev_mag_v10.rhai` | `before_builtin` (2D) | **previous baseline**: the turn/pitch pair, projected by the host |
 | `faal_B_lastsign_v1.rhai` | `before_builtin` (2D) | the previous mainline: `\|sin\|` reversal only, no freeze gate; kept for comparison |
 | `faal_ps_v2.rhai` | `raw_gyro` (3D) | player-space path with its own gravity estimate and PLAYER gain |
 | `faal_ps_world_v1.rhai` | `raw_gyro` (3D) | pure world-space (AxisRay) projection, for hosts that would otherwise apply their own space conversion |
 
-Only one of them belongs in a profile at a time. `faal_B_rev_mag_v10.rhai` is the
-one in current play; `faal_B_lastsign_v1.rhai` is the version before the freeze
+Only one of them belongs in a profile at a time. The one in current play is
+`faal_v19bramp13.rhai` (frozen 2026-12-11: script sha256 `d1fcd105…`, LF 30,785 B; `faal_B_lastsign_v1.rhai` is the version before the freeze
 gate and is kept so the two can be compared on the same signal.
 
 ## What the filter does now
