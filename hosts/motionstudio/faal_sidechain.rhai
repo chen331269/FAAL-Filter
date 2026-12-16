@@ -1,3 +1,5 @@
+// faal_sidechain.rhai - side-chain FAAL: judge stream -> per-axis gain; real 1000 Hz stream x gain (ZOH).
+// Defaults = BASE layer. ADS overrides FAAL_SIGN_CHANGE_THR=0; FIRE also FAAL_ENABLE_VECTOR_REVERSAL=0.
 // faal_v19bramp13.rhai - 2026-12-09 - v19bramp6 + smoothstep payback,
 // linear 83 ms freeze recovery and the optional two-phase freeze envelope
 // (freeze_in_ms > 0). The v22 "resume cancels the freeze" arm-speed rule was
@@ -112,7 +114,7 @@ fn process(sample, params) {
         this.nStep = 0.0; this.led = [0.0, 0.0];
         this.frzIn = 0.0;
 
-        let fall = clampv(pms(params, "fall_ms", "FAAL_HYST_FALL_TIME", 65.0) / 1000.0, 0.0001, 1.0);
+        let fall = clampv(pms(params, "fall_ms", "FAAL_HYST_FALL_TIME", 28.0) / 1000.0, 0.0001, 1.0);
         let ff = pms(params, "fall_fast_ms", "FAAL_HYST_FALL_FAST_TIME", 0.0);
         let fastFall = fall * 0.446;
         if ff > 0.0 { fastFall = clampv(ff / 1000.0, 0.0001, fall); }
@@ -125,9 +127,9 @@ fn process(sample, params) {
             fastFall,
             fall,
             clampv(pms(params, "peak_decay_ms", "FAAL_PEAK_DECAY_TIME", 65.0) / 1000.0, 0.0001, 1.0),
-            pf(params, "sign_thr", "FAAL_SIGN_CHANGE_THR", 0.5),
+            pf(params, "sign_thr", "FAAL_SIGN_CHANGE_THR", 1.0),
             clampv(pms(params, "freeze_ms", "FAAL_FREEZE_DURATION_SEC", 24.0) / 1000.0, 0.0, 1.0),
-            pf(params, "suppress_thr", "", 0.45),
+            pf(params, "suppress_thr", "", 0.55),
             clampv(pf(params, "freeze_mul", "", 0.1), 0.0, 1.0),
         ];
 
@@ -141,13 +143,13 @@ fn process(sample, params) {
         this.revCos = if rc > -1.5 {
             clampv(rc, -1.0, 1.0)
         } else {
-            clampv(cos_approx(pf(params, "rev_angle_rad", "FAAL_DIR_CHANGE_ANGLE_RAD", 0.9)), -1.0, 1.0)
+            clampv(cos_approx(pf(params, "rev_angle_rad", "FAAL_DIR_CHANGE_ANGLE_RAD", 0.725)), -1.0, 1.0)
         };
-        this.revMag = clampv(pf(params, "rev_mag", "FAAL_DIR_CHANGE_MAG_RATIO", 0.05), 0.0, 1.0);
-        this.revFreezeRef = clampv(pf(params, "rev_freeze_dps", "", 30.0), 0.0, 500.0);
+        this.revMag = clampv(pf(params, "rev_mag", "FAAL_DIR_CHANGE_MAG_RATIO", 0.0), 0.0, 1.0);
+        this.revFreezeRef = clampv(pf(params, "rev_freeze_dps", "", 120.0), 0.0, 500.0);
         // the sign detector, if enabled, owns clean 180 deg reversals; this one
         // then only reinforces off-axis turns, exactly as the old version did
-        this.revSin = if pf(params, "sign_thr", "FAAL_SIGN_CHANGE_THR", 0.5) > 0.0 { 1.0 } else { 0.0 };
+        this.revSin = if pf(params, "sign_thr", "FAAL_SIGN_CHANGE_THR", 1.0) > 0.0 { 1.0 } else { 0.0 };
         // Real report interval: report_ms > 0 pins it, otherwise it is estimated
         // from the gaps between genuinely new readings.
         this.report = clampv(pms(params, "report_ms", "", 0.0) / 1000.0, 0.0, 0.05);
@@ -159,13 +161,13 @@ fn process(sample, params) {
         // v19blean: the payback ledger, 4 parameters. led_max_deg = 0 switches
         // the whole post-stage off (payOn = 0), which is the regression mode
         // against v18: not "payback with a zero cap", the block is skipped.
-        let ledMax = pf(params, "led_max_deg", "", 2.0);
+        let ledMax = pf(params, "led_max_deg", "", 0.8);
         if ledMax < 0.0 { ledMax = 0.0; }
         this.ledMax = ledMax;
         this.payOn = if ledMax > 0.0 { 1.0 } else { 0.0 };
         let tau = clampv(pms(params, "pay_tau_ms", "", 250.0) / 1000.0, 0.001, 1.0);
         this.invTau = 1.0 / tau; // one division per instance, not per sample
-        let pmx = pf(params, "pay_max_dps", "", 60.0);
+        let pmx = pf(params, "pay_max_dps", "", 1.0);
         this.payMax = if pmx < 0.0 { 0.0 } else { pmx };
         let gate = pf(params, "pay_gate_dps", "", 2.0);
         this.payGate = if gate < 0.0 { 0.0 } else { gate };
@@ -174,12 +176,12 @@ fn process(sample, params) {
         // window. v19bramp7: pay_lin_ms is the nominal payback length and the
         // smoothstep window is twice that long (area under s = 0.5, so a 2x
         // window returns the same total angle as the old constant-rate one).
-        let fr = pms(params, "freeze_rec_ms", "", 0.0) / 1000.0;
+        let fr = pms(params, "freeze_rec_ms", "", 83.3333) / 1000.0;
         this.frzRec = if fr > 0.0 { fr } else { 0.0 };
     // v24: two-sided envelope. The freeze point is the trough: a gentle
     // quadratic rise of the suppression before it, a steep fall after it.
     this.frzIn = pms(params, "freeze_in_ms", "", 0.0) / 1000.0;
-        let plms = pms(params, "pay_lin_ms", "", 0.0) / 1000.0;
+        let plms = pms(params, "pay_lin_ms", "", 75.0) / 1000.0;
         this.payLin = plms;
         this.payWin = 2.0 * plms; // T_eff: the window actually spent paying
         this.payInv = if plms > 0.0 { 1.0 / (2.0 * plms) } else { 0.0 };

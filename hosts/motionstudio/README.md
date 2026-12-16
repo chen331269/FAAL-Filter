@@ -6,19 +6,19 @@
 
 1. 配置 → 体感（gyro）→ 自定义滤波 → 添加。
 2. 阶段：`before_builtin`。把 `faal_sidechain.rhai` 全文件贴入脚本框。
-3. `params` 贴 `params/faal_sidechain-base.json` 的 24 个键（值就是 JSON 里的数字）。
-4. 开镜层（layer）与开火层（layer）同样添加这个脚本，`params` 用 `faal_sidechain-ads.json` / `faal_sidechain-fire.json`；层用扳机激活（示例 profile：`left_trigger` / `right_trigger`，hold，阈值 0.5，回差 0.1）。
+3. **基础层：`params` 留空**（`{}`，等价于 `params/faal_sidechain-base.json` 的空对象）——脚本内置的默认值就是基础层的 24 项。
+4. 开镜层（layer）与开火层（layer）同样添加这个脚本：开镜层 `params` 只填 `{"FAAL_SIGN_CHANGE_THR": 0}`，开火层只填 `{"FAAL_SIGN_CHANGE_THR": 0, "FAAL_ENABLE_VECTOR_REVERSAL": 0}`；层用扳机激活（示例 profile：`left_trigger` / `right_trigger`，hold，阈值 0.5，回差 0.1）。
 5. filter 在 profile 中 `requires_accel = true`；三层都 `enabled = true`。
 
 `params/faal_sidechain-MANIFEST.json` 是同一份信息的清单（带 sha256 / stage / filter_id），方便脚本化导入。
 
-## 三层的差别
+## 三层 = 默认 + 两个开关
 
-| 参数 | base | ads（开镜层） | fire（开火层） |
+| 参数 | base（= 脚本默认） | ads（开镜层） | fire（开火层） |
 |---|---|---|---|
-| `FAAL_SIGN_CHANGE_THR` | 1.0 | 0 | 0 |
-| `FAAL_ENABLE_VECTOR_REVERSAL` | 1.0 | 1 | 0 |
-| 其余 22 项 | 相同 | 相同 | 相同 |
+| `FAAL_SIGN_CHANGE_THR` | 1.0（默认） | **0（覆盖）** | **0（覆盖）** |
+| `FAAL_ENABLE_VECTOR_REVERSAL` | 1.0（默认） | 1.0（默认） | **0（覆盖）** |
+| 其余 22 项 | 默认 | 默认 | 默认 |
 
 - base：符号检测（阈值 1.0）+ 矢量反转，两套都开。
 - ads：符号检测关（阈 0 = 只用矢量反转的 `|v|` 比值门），矢量反转开，`rev_freeze_dps = 120`。
@@ -37,4 +37,4 @@
 
 ## 注意（给后来者）
 
-脚本第 1 行注释还写着旧名 `faal_v19bramp13.rhai`——那是从 ramp13 内核切出来的历史说明；本版是侧链版（判官流 + 真实数据流）。sha256 记录在 MANIFEST / 根 README。
+脚本 sha256 `a4d34f26…90bc`（32,529 B，≤ 32,768 上限）。2026-12-17 验证：新脚本 + 空 params 与 旧脚本 + 24 项 base params 的 14,791 行输出逐行相同。

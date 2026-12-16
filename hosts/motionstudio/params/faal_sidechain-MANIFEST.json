@@ -1,115 +1,32 @@
 {
   "script": {
     "file": "faal_sidechain.rhai",
-    "bytes": 32311,
-    "sha256": "114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae",
+    "bytes": 32529,
+    "sha256": "a4d34f26a110b76a6434c46510bc29462ea9cb06c8bb2653bff07d44826490bc",
     "stage": "before_builtin",
     "requires_accel": true,
-    "rhai_api_version": 1
+    "rhai_api_version": 1,
+    "defaults": "the script's built-in fallback defaults are the BASE layer"
   },
   "layers": [
     {
-      "api_version": 1,
-      "filter_id": "0d92bb3b-52a0-44f9-b913-657c92cfbd1a",
-      "filter_name": "faal_sidechain",
       "layer": "base",
-      "params": {
-        "FAAL_DIR_CHANGE_ANGLE_RAD": 0.725,
-        "FAAL_DIR_CHANGE_MAG_RATIO": 0.0,
-        "FAAL_ENABLE_VECTOR_REVERSAL": 1.0,
-        "FAAL_FREEZE_DURATION_SEC": 0.024,
-        "FAAL_HYST_FALL_TIME": 0.028,
-        "FAAL_HYST_RISE_TIME": 0.0029,
-        "FAAL_PEAK_DECAY_TIME": 0.065,
-        "FAAL_SIGN_CHANGE_THR": 1.0,
-        "FAAL_SMOOTH_TIME_SEC": 0.0075,
-        "freeze_in_ms": 0.0,
-        "freeze_mul": 0.1,
-        "freeze_rec_ms": 83.3333,
-        "led_max_deg": 0.8,
-        "max_steps": 1.0,
-        "oe_on": 1.0,
-        "pay_gate_dps": 2.0,
-        "pay_lin_ms": 75.0,
-        "pay_max_dps": 1.0,
-        "report_ms": 0.0,
-        "rev_freeze_dps": 120.0,
-        "suppress_thr": 0.55,
-        "y_beta": 0.02,
-        "y_dcutoff_hz": 1.0,
-        "y_min_cutoff_hz": 10.0
-      },
-      "source_sha256": "114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae",
-      "stage": "before_builtin"
+      "params": {},
+      "note": "script defaults = base layer; leave params empty"
     },
     {
-      "api_version": 1,
-      "filter_id": "0d92bb3b-52a0-44f9-b913-657c92cfbd1a",
-      "filter_name": "faal_sidechain",
       "layer": "ads",
       "params": {
-        "FAAL_DIR_CHANGE_ANGLE_RAD": 0.725,
-        "FAAL_DIR_CHANGE_MAG_RATIO": 0,
-        "FAAL_ENABLE_VECTOR_REVERSAL": 1,
-        "FAAL_FREEZE_DURATION_SEC": 0.024,
-        "FAAL_HYST_FALL_TIME": 0.028,
-        "FAAL_HYST_RISE_TIME": 0.0029,
-        "FAAL_PEAK_DECAY_TIME": 0.065,
-        "FAAL_SIGN_CHANGE_THR": 0,
-        "FAAL_SMOOTH_TIME_SEC": 0.0075,
-        "freeze_in_ms": 0,
-        "freeze_mul": 0.1,
-        "freeze_rec_ms": 83.3333,
-        "led_max_deg": 0.8,
-        "max_steps": 1,
-        "oe_on": 1,
-        "pay_gate_dps": 2,
-        "pay_lin_ms": 75,
-        "pay_max_dps": 1,
-        "report_ms": 0,
-        "rev_freeze_dps": 120,
-        "suppress_thr": 0.55,
-        "y_beta": 0.02,
-        "y_dcutoff_hz": 1,
-        "y_min_cutoff_hz": 10
-      },
-      "source_sha256": "114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae",
-      "stage": "before_builtin"
+        "FAAL_SIGN_CHANGE_THR": 0
+      }
     },
     {
-      "api_version": 1,
-      "filter_id": "0d92bb3b-52a0-44f9-b913-657c92cfbd1a",
-      "filter_name": "faal_sidechain",
       "layer": "fire",
       "params": {
-        "FAAL_DIR_CHANGE_ANGLE_RAD": 0.725,
-        "FAAL_DIR_CHANGE_MAG_RATIO": 0,
-        "FAAL_ENABLE_VECTOR_REVERSAL": 0,
-        "FAAL_FREEZE_DURATION_SEC": 0.024,
-        "FAAL_HYST_FALL_TIME": 0.028,
-        "FAAL_HYST_RISE_TIME": 0.0029,
-        "FAAL_PEAK_DECAY_TIME": 0.065,
         "FAAL_SIGN_CHANGE_THR": 0,
-        "FAAL_SMOOTH_TIME_SEC": 0.0075,
-        "freeze_in_ms": 0,
-        "freeze_mul": 0.1,
-        "freeze_rec_ms": 83.3333,
-        "led_max_deg": 0.8,
-        "max_steps": 1,
-        "oe_on": 1,
-        "pay_gate_dps": 2,
-        "pay_lin_ms": 75,
-        "pay_max_dps": 1,
-        "report_ms": 0,
-        "rev_freeze_dps": 120,
-        "suppress_thr": 0.55,
-        "y_beta": 0.02,
-        "y_dcutoff_hz": 1,
-        "y_min_cutoff_hz": 10
-      },
-      "source_sha256": "114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae",
-      "stage": "before_builtin"
+        "FAAL_ENABLE_VECTOR_REVERSAL": 0
+      }
     }
   ],
-  "note": "params copied verbatim from the active profile (root / layer 0 = 开镜层 / layer 1 = 开火层) on 2026-12-17"
+  "note": "params/*.json are OVERRIDES on the script defaults: base = {}, ads = {FAAL_SIGN_CHANGE_THR:0}, fire = {FAAL_SIGN_CHANGE_THR:0, FAAL_ENABLE_VECTOR_REVERSAL:0}. Verified 2026-12-17: v2 script with empty params == v1 script with the full 24-key base params (14,791-row dump identical)."
 }

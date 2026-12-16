@@ -36,10 +36,10 @@ out = in × (1 − hyst) × freeze_mult
 
 | 路径 | 内容 |
 |---|---|
-| `hosts/motionstudio/faal_sidechain.rhai` | **主脚本**（32,311 B；sha256 `114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae`） |
-| `hosts/motionstudio/params/faal_sidechain-base.json` | 基础层（root）参数（24 项） |
-| `hosts/motionstudio/params/faal_sidechain-ads.json` | 开镜层参数 |
-| `hosts/motionstudio/params/faal_sidechain-fire.json` | 开火层参数 |
+| `hosts/motionstudio/faal_sidechain.rhai` | **主脚本**（32,529 B；sha256 `a4d34f26a110b76a6434c46510bc29462ea9cb06c8bb2653bff07d44826490bc`） |
+| `hosts/motionstudio/params/faal_sidechain-base.json` | 基础层（root）：`{}` —— **脚本内置默认值就是基础层** |
+| `hosts/motionstudio/params/faal_sidechain-ads.json` | 开镜层：`{"FAAL_SIGN_CHANGE_THR": 0}`（只覆盖这一项） |
+| `hosts/motionstudio/params/faal_sidechain-fire.json` | 开火层：`{"FAAL_SIGN_CHANGE_THR": 0, "FAAL_ENABLE_VECTOR_REVERSAL": 0}` |
 | `hosts/motionstudio/params/faal_sidechain-MANIFEST.json` | 三层 + sha256 + stage 的清单 |
 | `hosts/motionstudio/README.md` | 怎么装、三层怎么填、参数表 |
 | `docs/sidechain.md` | 原理、实现细节、实测数据、风险 |
@@ -50,21 +50,23 @@ out = in × (1 − hyst) × freeze_mult
 
 1. 配置 → 体感 → 自定义滤波 → 添加。
 2. 阶段选 **`before_builtin`**；把 `faal_sidechain.rhai` 整个文件贴进脚本框（api_version 1）。
-3. 参数填 **基础层**：`params/faal_sidechain-base.json`。
-4. 开镜层、开火层各加同一个脚本一份，参数分别填 `faal_sidechain-ads.json`、`faal_sidechain-fire.json`。
+3. **基础层：参数留空**（`params/faal_sidechain-base.json` = `{}`）——脚本内置默认值就是基础层那 24 项。
+4. 开镜层、开火层各加同一个脚本一份，参数只填覆盖项：开镜层 `{"FAAL_SIGN_CHANGE_THR": 0}`，开火层 `{"FAAL_SIGN_CHANGE_THR": 0, "FAAL_ENABLE_VECTOR_REVERSAL": 0}`（见 params/）。
 5. 该 filter 在 profile 里勾了 `requires_accel`，三层里 `enabled = true`。
 
-### 三层参数的差别只有两个开关
+### 三层 = 默认值 + 两个开关
 
-| 参数 | base 基础层 | ads 开镜层 | fire 开火层 |
+脚本默认 = 基础层。开镜层/开火层只需覆盖：
+
+| 参数 | base 基础层（默认） | ads 开镜层 | fire 开火层 |
 |---|---|---|---|
-| `FAAL_SIGN_CHANGE_THR` | 1.0 | 0 | 0 |
-| `FAAL_ENABLE_VECTOR_REVERSAL` | 1.0 | 1 | 0 |
-| 其余 22 项 | 完全相同（见 params/） | 同左 | 同左 |
+| `FAAL_SIGN_CHANGE_THR` | 1.0（默认） | **0** | **0** |
+| `FAAL_ENABLE_VECTOR_REVERSAL` | 1.0（默认） | 1.0（默认） | **0** |
+| 其余 22 项 | 默认 | 默认 | 默认 |
 
 （示例 profile：开镜层 = 左扳机 `left_trigger` hold 0.5，开火层 = 右扳机 `right_trigger` hold 0.5。）
 
-### 参数表（默认值 = base）
+### 参数表（默认值 = base；改脚本开头的 fallback 即可改默认）
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
