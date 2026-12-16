@@ -70,3 +70,7 @@
 
 - 生成器：`_mksidechain.py`；内核：`faal_ramp13.rhai`（= ramp6 内核，sha 03957EE5…）。
 - 离线工具：`faal-window`（modes: base/window/delay1/delay1rev/sidechain …）。
+
+## 7. C 库（faal.h）
+
+C99 单头 `faal.h` 是同一算法的 C 移植（double；同样顺序；默认值=基础层）。`faal_process(&f, v, components, dt_s)` 每真实样本一次。回放 `faal_in_tuned.txt` 14,791 行：C 输出与 Rhai 侧链 dump 逐行相同（6 位小数）。示例见 `examples/faal_example.c`。

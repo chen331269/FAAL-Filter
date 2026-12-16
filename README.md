@@ -106,3 +106,22 @@ out = in × (1 − hyst) × freeze_mult
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。Copyright (c) 2026 chen331269
+
+## C 库（faal.h）——接进别的程序
+
+`faal.h` 是 **C99 单头文件**，语义和 `hosts/motionstudio/faal_sidechain.rhai` 完全一致（同一套判官流 + 数据流，同一个默认值 = 基础层）。内部用 `double`（对应 Rhai 的 f64）。
+
+```c
+#include "faal.h"
+Faal f; FaalParams p;
+faal_defaults(&p);              /* = 基础层 */
+/* 开镜层只改这一个: */  p.sign_thr = 0.0;   /* FAAL_SIGN_CHANGE_THR */
+/* 开火层再改这个:   */  p.rev_on  = 0.0;    /* FAAL_ENABLE_VECTOR_REVERSAL */
+faal_init(&f, &p);
+double v[3] = { yaw_dps, pitch_dps, 0.0 };
+faal_process(&f, v, 2, dt_seconds);   /* 每个真实样本调用一次；原地改 v */
+```
+- `faal_defaults()` → 基础层（24 项，见 `docs/params.md`）；字段名与参数对应：`rise/fall/peak_decay/freeze/suppress_thr/freeze_mul/smooth_time/rev_on/rev_angle_rad/rev_mag/rev_freeze_dps/sign_thr/report/max_steps/led_max_deg/pay_tau/pay_max_dps/pay_gate_dps/freeze_rec/freeze_in/pay_lin/oe_on/y_min_cutoff_hz/y_beta/y_dcutoff_hz/peak_min/fall_fast`。
+- `faal_init(&f,&p)` 之后每个真实样本调 `faal_process(&f, v, components, dt_s)`；`components=2` → v={yaw,pitch,_}，`components=3` → v={roll,pitch,yaw}。
+- 完整示例：`examples/faal_example.c`。
+- **验证**：C 版在 `faal_in_tuned.txt`（14,791 行，1 kHz DS4 回放）上逐行输出与 Rhai 侧链 dump **完全相同（6 位小数，最大差 0）**。早先转译“数学上对不齐”的原因未留档，这次按同一顺序、double、连 `cos` 的 Taylor 近似都照搬。
