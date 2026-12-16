@@ -1,375 +1,106 @@
 # FAAL Filter
 
-**Frame-rate Adaptive Attenuation Layer** — 为陀螺仪输入设计的去抖与反向抑制滤波器
+**Frame-rate Adaptive Attenuation Layer** — 陀螺仪去抖与反向抑制滤波器（MotionStudio · 侧链版）
 
----
+本仓库现在只保留当前在役的一版：**FAAL 侧链版**（判官流 + 真实 1000 Hz 数据流），以及一份保留的旧 3D 脚本。旧版本（ramp6 / v19bramp13 / faal_B_* / C 库等）已移除（需要可翻 Git 历史）。
 
-## 💡 开发初衷：从《斯普拉遁》说起
+- 主脚本：[`hosts/motionstudio/faal_sidechain.rhai`](hosts/motionstudio/faal_sidechain.rhai)（Rhai，`before_builtin` 阶段）
+- 用法/参数：[`hosts/motionstudio/README.md`](hosts/motionstudio/README.md)
+- 原理与实测：[`docs/sidechain.md`](docs/sidechain.md)
 
-作为一个热衷于在 PC 端折腾陀螺仪玩 FPS 的玩家，我一直在寻找完美的防抖方案。但我发现，现有的主流防抖算法基本都是走死板的“传统信号处理”套路，它们**忽略了一个事实：人是人，人是有生理缺陷的。** 
+## 它是什么
 
-你不能要求一个在紧张对枪中的人保持手部绝对稳定，这太反人类了。传统的低通滤波器只能逼着玩家在“高延迟”和“剧烈抖动”之间二选一。
+FAAL 处理体感瞄准里的三类抖动：静止微颤、甩枪回弹、按键抖动。它不做平滑，而是把陀螺样本乘上一个抑制增益：
 
-直到我玩了《斯普拉遁》（Splatoon），我观察到了它极其**人性化**的处理方式：
-1. **动态震荡抑制**：当你因为紧张而手部震荡时，它会极其强烈地压制准星移动。
-2. **甩枪余韵处理**：甩枪结束后的回弹被很好地抑制，手感就像**非牛顿流体**——你越用力甩，它越稳定。
-3. **场景自适应**：它会根据使用场景动态调节，比如腰射近战时强防抖，狙击开镜时微防抖，甚至扣下扳机那一刻会瞬间去掉防抖。
-
-我萌生了在 PC 端复现这种手感的想法。值得一提的是，经过无数次的逆向体验，我发现它**绝不是**通过传统的信号处理手法实现的——我试了大量的常规算法，只能在防抖和延迟之间痛苦权衡。它更像是一种**“增益缩放”**：滤波器直接作用于灵敏度缩放后的效果，所以手感上几乎没有延迟。
-
-带着这个猜想，我开始和 AI 不断探讨、经历无数次迭代，终于打磨出了现在这个像样的实现——**FAAL**。
-
----
-
-## 📄 许可与归属
-
-- **作者**：chen331269
-- **许可**：[MIT](LICENSE) —— 可自由使用、修改、再发布，保留版权声明与许可文本即可
-- **来源与协作**：FAAL 的构想、方向与全部实机验证由作者主导；具体算法推导与代码由作者在 AI 辅助下完成（迭代过程中记录在配套的工作区里）。文中关于《斯普拉遁》手感的描述来自个人观察与逆向结论，**不含任天堂的任何代码**
-- **第三方**：本仓库当前不包含第三方代码。若你的衍生作品引入了其他开源项目（例如 freeinput 的射线空间算法，MIT），请自行保留其版权声明
-
----
-
-## 快速上手（单头文件 C99）
-
-`faal.h` 是完整的实现，声明和代码在同一个文件里（stb 风格）：
-
-```c
-#define FAAL_IMPLEMENTATION   /* 只在一个翻译单元里定义 */
-#include "faal.h"
-
-Faal *f = faal_new();
-FaalParams p;
-faal_defaults(&p);
-p.dropSensitivity = 1.0f;   /* 线性 drop，当前实测手感 */
-faal_set_params(f, &p);
-
-float v[2] = { 10.0f, 3.0f };
-faal_process(f, v, 2, 0.001f);   /* 原地滤波，2 或 3 轴 */
-faal_free(f);
+```
+out = in × (1 − hyst) × freeze_mult
 ```
 
-- 纯 C99，只依赖 `math.h` / `stdlib.h` / `string.h`
-- 无全局状态、无线程、无锁
-- `faal_new` 走 malloc；`faal_init` 用调用方给的内存（嵌入式）
-- `sizeof(Faal)` = 224 字节、`sizeof(FaalParams)` = 100 字节（x64）
+- `hyst` 追随一个由「停止分（turn/brake）」和反向检测（符号突变 / 矢量反转）决定的抑制目标：上升 ~2.9 ms、回落 ~28 ms；
+- 冻结窗（24 ms 起、可续期、83.3 ms 线性回收）在触发时再乘 `freeze_mul = 0.1`；
+- 补回账本（payback）把抑制期间少给的角量之后补回：`led_max_deg = 0.8°`、`pay_lin_ms = 75`、`pay_max_dps = 1.0`、`pay_gate_dps = 2.0`；
+- pitch 轴另有一个 One Euro（10 Hz / β 0.02 / dc 1 Hz）。
 
-### 接进别的语言
+## 这一版：侧链（判官流 + 数据流）
 
-| 语言 | 方式 |
+| | 旧版（如 delay1rev） | **侧链版（本仓库）** |
+|---|---|---|
+| 喂给检测核的 | 5 ms 快照的 3 槽窗口重播（新→旧）——就是输出流 | 同样的 5 ms 快照 + 3 槽重播，但**只当「判官」**：只产出每轴增益 `gain = (1−hyst)×freeze` |
+| 输出数据 | 重播流本身（~600 行/s，有重复值） | **真实 1000 Hz 陀螺样本原样直通**，逐行乘「最新判官增益」（零阶保持） |
+| payback / pitch One Euro | 在重播流上算 | 在**真实流**上按**真实 dt** 算 |
+| 数据延迟 | 有排队/重采样 | **0**（Δin↔Δout 互相关峰值在 lag 0） |
+
+判官：每 5 ms 取一次当前真实样本压入 3 槽环形缓冲，凑满窗口按「新→旧」推 3 行给 ramp13 检测核（1.667 ms 一行 ≈ 600 行/s，带 tr 节流和 pend≤9）。判官流里没有 payback、没有 One Euro——它只决定「此刻乘多少」。
+
+## 文件
+
+| 路径 | 内容 |
 |---|---|
-| C / C++ | 定义 `FAAL_IMPLEMENTATION` 后包含 |
-| Python | 编成 DLL，ctypes 包装 |
-| C# | 编成 DLL，P/Invoke |
-| Rust | `build.rs` 里用 `cc` 编一个只包含 `faal.h` 的 TU |
+| `hosts/motionstudio/faal_sidechain.rhai` | **主脚本**（32,311 B；sha256 `114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae`） |
+| `hosts/motionstudio/params/faal_sidechain-base.json` | 基础层（root）参数（24 项） |
+| `hosts/motionstudio/params/faal_sidechain-ads.json` | 开镜层参数 |
+| `hosts/motionstudio/params/faal_sidechain-fire.json` | 开火层参数 |
+| `hosts/motionstudio/params/faal_sidechain-MANIFEST.json` | 三层 + sha256 + stage 的清单 |
+| `hosts/motionstudio/README.md` | 怎么装、三层怎么填、参数表 |
+| `docs/sidechain.md` | 原理、实现细节、实测数据、风险 |
+| `hosts/motionstudio/faal_ps_world_v1.rhai` | 旧的 3D（world-space，raw_gyro 阶段）脚本——仅保留，未跟进新参数 |
+| `LICENSE` | MIT |
 
-DLL 构建（Windows）：
+## 快速上手（MotionStudio）
 
-```powershell
-cl /O2 /LD /DFAAL_BUILD_DLL /c faal_shim.c /Fe:faal.dll
-```
+1. 配置 → 体感 → 自定义滤波 → 添加。
+2. 阶段选 **`before_builtin`**；把 `faal_sidechain.rhai` 整个文件贴进脚本框（api_version 1）。
+3. 参数填 **基础层**：`params/faal_sidechain-base.json`。
+4. 开镜层、开火层各加同一个脚本一份，参数分别填 `faal_sidechain-ads.json`、`faal_sidechain-fire.json`。
+5. 该 filter 在 profile 里勾了 `requires_accel`，三层里 `enabled = true`。
 
-`faal_shim.c` 只有两行：`#define FAAL_IMPLEMENTATION` 和 `#include "faal.h"`。
-不定义 `FAAL_BUILD_DLL` 时导出表会是空的。
+### 三层参数的差别只有两个开关
 
-### 参数扩展
+| 参数 | base 基础层 | ads 开镜层 | fire 开火层 |
+|---|---|---|---|
+| `FAAL_SIGN_CHANGE_THR` | 1.0 | 0 | 0 |
+| `FAAL_ENABLE_VECTOR_REVERSAL` | 1.0 | 1 | 0 |
+| 其余 22 项 | 完全相同（见 params/） | 同左 | 同左 |
 
-`FaalParams` 第一个字段固定是 `size`（调用方填 `sizeof(FaalParams)`）。以后加参数
-追加在末尾，老调用方传小的 `size` 时库只读它认得的字段。
+（示例 profile：开镜层 = 左扳机 `left_trigger` hold 0.5，开火层 = 右扳机 `right_trigger` hold 0.5。）
 
-### 等价性
-
-`reference/` 是最早的 C++ 实现，**已冻结**，只作为历史基线保留。
-
-2026-11-15 ~ 11-18 期间 C 库做过这些改动，两者不再是逐帧等价：移除平滑、移除静止模块、冻结改为只由事件点火、反转改双模式。因此早期那份"40 万帧、最大差 4.24e-05"的对照**不再成立**，不要再引用。
-
-当前的回归手段是 `_faal_c/suppress_only_test.cpp`（8 项冒烟检查）：常数直通、过零压制与恢复、冻结窗口 × `freezeOutMul`、冻结被 hyst 续期、120° 反转触发、`revMinDps` 挡住静止噪声、纯减速不点火冻结、20 万随机样本无 NaN。
-## 这是什么
-
-FAAL 是一个轻量级、帧率无关的陀螺仪信号处理器，用于解决体感瞄准中三类最难处理的抖动：
-
-- **静止漂移**（手持微颤）
-- **甩枪回弹**（快速甩动结束后信号反向振荡）
-- **按键抖动**（按下/松开扳机时的高频噪声）
-
-它最初为 [JoyShockMapper](https://github.com/Electronicks/JoyShockMapper) 开发，现在是一个独立的 **C99 单头文件**实现，无外部依赖，可以直接嵌入任何体感输入管线。当前主要宿主是 [MotionStudio](https://github.com/) 的自定义运动滤波器（Rhai 脚本，见 `hosts/motionstudio/`）。
-
-注意：**静止漂移不再由 FAAL 处理**。库内的静止判定已于 2026-11-18 移除——它和手抖落在同一幅度区间，无法区分，触发时还会把整条抑制链重置。静止时的零偏交给宿主的噪声门或游戏内死区。
-
----
-
-## 为什么需要它
-
-传统去抖方案有两种极端：
-
-| 方案 | 问题 |
-|---|---|
-| **固定低通**<br>`out = α·in + (1-α)·prev` | 平滑好了但**甩枪延迟**；跟手了但**静止抖** |
-| **固定死区**<br>信号绝对值 `< 阈值 → 0` | 抖动没了但**微调被吃掉**；死区边界有**跳变感** |
-
-**体感输入的需求是矛盾的**：
-- 静止时：要**强平滑**，任何微动都是噪声
-- 慢速跟随时：要**低延迟**，微调是精准瞄准
-- 快速甩枪时：要**跟随**，不能拖尾
-- 甩枪结束时：要**强抑制**，防反冲回弹
-
-没有任何一个固定参数能同时满足。**FAAL 的思路是：让滤波器根据"当前正在发生什么"自动切换策略。**
-
----
-
-## 核心特性
-
-- ✅ **帧率无关** —— 所有时间常数、阈值都归一化到 1000Hz 基准，60Hz / 120Hz / 500Hz / 1000Hz 下行为一致
-- ✅ **自适应抑制** —— 甩枪后自动进入"黏滞"模式，正常跟随时自动进入"跟手"模式，无阈值跳变（像非牛顿流体）
-- ⛔ **平滑层已移除（2026-11-15）** —— FAAL 只做抑制，平滑交给宿主或独立滤波器；保留 `oneEuro*` 字段只为 API 兼容
-- ✅ **矢量反转检测（双模式）** —— 过零检测在场时退回 `|sin θ|` 当补强（干净的 180° 交给过零）；过零缺席时用幅值比独立负责 180°。两者都只看方向，不碰连续转动
-- ✅ **零依赖** —— 只需要 `<math.h>`，无 STL、无框架
-
----
-
-## 工作原理
-
-FAAL 的每轴处理管线：
-
-```text
-输入 ω
-  │
-  ├──► [1] 峰值跟踪      peakValue 记录最近的运动峰值，随时间衰减
-  │
-  ├──► [2] dropSpeed     (|ω| 的每秒衰减率，归一化到 1000Hz)
-  │
-  ├──► [3] rawSuppress   = min(dropSpeed × sensitivity, 1)
-  │                      曲线只有两档：1 = 线性，2 = 再平方（宿主无 pow）
-  │                      决定"这一帧应该抑制多少"
-  │
-  ├──► [4] 符号翻转检测  单帧内 |Δω| 突增 → 强制满抑制
-  │
-  ├──► [5] 矢量反转检测  与 7.5ms 低通的参考方向比夹角 →
-  │                      双模式（|sin| 或幅值比）→ 触发一次、吸收参考
-  │
-  ├──► [6] 自适应滞回    suppressHyst 用上升/下降时间常数更新
-  │                      fall = fastFall + (slowFall - fastFall) × suppressHyst
-  │                      ↑ 甩枪后 fall 慢（黏），正常时 fall 快（跟手）
-  │
-  └──► [7] 施加抑制       out = ω × (1 - suppressHyst)，冻结窗口内再乘 freezeOutMul
-```
-
-### 自适应 fall 的关键
-
-传统的滞回滤波器用固定时间常数。FAAL 的核心创新是**让抑制强度自己决定解除速率**：
-
-```cpp
-fallFactor = fastFallFactor + (slowFallFactor - fastFallFactor) * suppressHyst;
-```
-
-- 抑制弱（`suppressHyst ≈ 0`，正常跟随）→ fall 快（29ms）→ **跟手**
-- 抑制强（`suppressHyst ≈ 1`，甩枪刚结束）→ fall 慢（65ms）→ **黏滞保抑制**
-- 中间平滑插值，无阈值跳变
-
-**`suppressHyst` 是状态量，不是每帧重算的**——上一帧的抑制值决定这一帧用多快的解除速率，标准的反馈控制结构。
-
----
-
-## 参数
-
-FAAL 向用户暴露**极简参数**，全部有时间或比例语义，没有"魔法数字"：
-
-### 抑制系统（3 个）
+### 参数表（默认值 = base）
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `hystRiseTime` | 0.0029 | 抑制快进时间（秒）—— 抑制从 0 到满 |
-| `hystFallTime` | 0.065 | 抑制慢出上限（秒）—— 满抑制时的解除时长 |
-| `peakDecayTime` | 0.065 | 峰值衰减时间（秒）—— 独立跟踪参数 |
+| `FAAL_HYST_RISE_TIME` | 0.0029 s | 抑制上升时间 |
+| `FAAL_HYST_FALL_TIME` | 0.028 s | 抑制回落时间 |
+| `FAAL_PEAK_DECAY_TIME` | 0.065 s | 峰值跟踪衰减 |
+| `FAAL_FREEZE_DURATION_SEC` | 0.024 s | 冻结窗长度 |
+| `suppress_thr` | 0.55 | hyst 低于它时停止续期/开始收窗 |
+| `freeze_mul` | 0.1 | 冻结期间泄漏比例 |
+| `freeze_rec_ms` | 83.3333 ms | 冻结窗线性回收时长 |
+| `freeze_in_ms` | 0 | 冻结进入包络（0 = 不使用） |
+| `led_max_deg` | 0.8° | payback 账本上限 |
+| `pay_lin_ms` | 75 ms | payback 窗口（smoothstep，2× 窗口） |
+| `pay_max_dps` | 1.0 °/s | payback 最大速率 |
+| `pay_gate_dps` | 2.0 °/s | 输入低于它不补回 |
+| `rev_freeze_dps` | 120 °/s | `sign_thr=0` 时参考速度下限（低于只 dip、不 arm 冻结窗） |
+| `FAAL_SIGN_CHANGE_THR` | 1.0 | 符号突变阈值（>0 启用符号检测；0 = 只用矢量反转） |
+| `FAAL_ENABLE_VECTOR_REVERSAL` | 1.0 | 矢量反转 override |
+| `FAAL_DIR_CHANGE_ANGLE_RAD` | 0.725 rad | 反转角度阈值 |
+| `FAAL_DIR_CHANGE_MAG_RATIO` | 0.0 | 反转幅度比门 |
+| `FAAL_SMOOTH_TIME_SEC` | 0.0075 s | 反转参考向量的低通 |
+| `oe_on` | 1 | pitch One Euro 开关 |
+| `y_min_cutoff_hz` | 10 Hz | One Euro min cutoff |
+| `y_beta` | 0.02 | One Euro beta |
+| `y_dcutoff_hz` | 1 Hz | One Euro dc cutoff（去直流） |
+| `max_steps` | 1 | 内部 1 ms 步进每调用最多步数 |
+| `report_ms` | 0 | 报告周期（0 = 关闭） |
 
-派生（自动，用户不可改）：
-```text
-hystFallFastTime = hystFallTime × 0.446   // 无抑制时的快出时间
-```
+## 实测（2026-12-17，DS4 1000 Hz）
 
-### 独立参数（7 个）
-
-| 参数 | 默认 | 含义 |
-|---|---|---|
-| `dropSensitivity` | 2.4（库）/ 1.0（脚本） | 减速抑制灵敏度，线性档下越大越强 |
-| `dropCurve` | 2.0（库）/ 1.0（脚本） | 曲线：1 = 线性，2 = 二次（更陡） |
-| `signChangeThr` | 0.5 | 符号翻转触发阈值；**设为 0 同时关掉过零**（此时反转自动切到幅值比模式） |
-| `freezeDurationSec` | 0.024 | 冻结时长（秒）；只有事件能点火 |
-| `freezeOutMul` | 0.1 | 冻结期输出倍数 |
-| `enableVectorReversal` | 0 | 矢量反转检测开关 |
-| `dirChangeMagRatio` | 0.3 | 反转门限，**语义随模式变**：过零在场时是 `\|sin θ\|` 比例，缺席时是"新速度 / 参考速度" |
-| `dirChangeAngleRad` | 1.2 | 反转角度阈值（弧度）；实测手感值 0.9 |
-| `revMinDps` | 0（库） | 方向判定的绝对速度下限；0 = 不设（静止噪声会触发，换来"钉住"效果） |
-| `revFreezeMinDps` | 0 | 过零缺席时，参考速度达到多少才允许触发**点火冻结**（否则只压制） |
-
-### 平滑参数（已移除）
-
-平滑层在 2026-11-15 从库里移除。`oneEuroFcMin`、`oneEuroBeta`、`smoothThreshold`、`speedLpMs` 仍留在 `FaalParams` 里只为 API 兼容，`do_filter()` 不再读它们。
-
-原因：抑制和平均不该住在同一个模块里。平滑会把抑制的动作抹圆，还把可感知的延迟加到每一条路径上；而它真正压掉的抖动，在 1 dps / 8 Hz 时只有约 0.06°（40 counts/° 下两三个计数）。
-
-当前第 9 步就是 `out = v;`，剩下的只有 `(1 - suppressHyst)` 与冻结窗口。设计经过与当时的测量见 [docs/smoothing.md](docs/smoothing.md)（顶部已标废弃）。
-
-MotionStudio 侧的宿主脚本在 [`hosts/motionstudio/`](hosts/motionstudio/)，那份 README 说明了阶段、参数和校验方式；当前基线是 `faal_B_rev_mag_v10.rhai`（`before_builtin`，2D），另有 `faal_ps_v2.rhai` / `faal_ps_world_v1.rhai` 两条 3D 路径。
-
-`faal.h` 本体停在 **v4 语义**（2026-11-18 的 `f8204e9`）：参考向量总是吸收（`|sin|` 分支只触发一次）、没有 50 ms 启动保护、还带着已从脚本删除的 `revMinDps`。v10 目前只存在于宿主脚本里，差别与移植清单见 [`hosts/motionstudio/README.md`](hosts/motionstudio/README.md)。
-
-**实际生效约 13 个可调参数**——相比大多数体感滤波器动辄 30+ 参数，这已经是最精简的配置。
-
----
-
-## 帧率无关保证
-
-体感输入的回报率从 60Hz（低端手柄）到 1000Hz（高端鼠标/键盘）差异巨大。如果滤波器用"每帧"作为时间单位，同样的参数在不同回报率下手感完全不同。
-
-FAAL 的解决方案：
-
-1. **时间常数归一化**：所有滞回系数用 `1 - exp(-dt / tau)` 计算
-2. **速度归一化**：`dropSpeed` 和 `signChange` 除以 `dt × 1000`，映射到 1000Hz 基准
-3. **状态累积**：`freezeRemainingSec` 存**秒**，每帧 `-= dt`，不是帧计数
-4. **dt 防御**：入口 `dt = clamp(dt, 1e-3, 0.05)`，异常 dt 优雅退化
-
-**结果**：只要 `dt` 可信，1000Hz 下调好的参数在 60Hz 下行为一致，反之亦然。
-
-### 前提：dt 必须可信
-
-帧率无关是**条件成立**的结论，不是无条件保证。归一化把 `dt` 当成真时间，`dt` 一旦失真，误差会被原样放大到每一个时间常数上：
-
-| 情况 | 后果 |
-|---|---|
-| 时间戳只有毫秒精度，1000Hz 下大量 `dt = 0` | 状态不推进；若被 clamp 成 1 ms，则时间被**凭空拉长** |
-| 设备重发相同报文（NS 模式的第三方手柄常见） | 数据没变但时间在走：滤波器以为手在动，实测是静止；峰值、滞回、冻结全按**包率**而不是物理时间衰减 |
-| 同一帧发两次，包率翻倍 | 所有时间常数**等效减半**（冻结 24 ms → 12 ms，fall 65 ms → 32 ms） |
-
-因此宿主必须做两件事：**按内容去重**（完全相同的数据不推进状态），以及 **`dt <= 0` 时直接丢弃样本**而不是兜底到 1 ms。MotionStudio 的脚本已按内容去重；C 库目前没有，接入方需要自己在外面处理。
-
----
-
-## 使用
-
-### 基本用法
-
-```c
-#include "faal.h"          /* 一个 TU 里定义 FAAL_IMPLEMENTATION */
-
-Faal *f = faal_new();
-FaalParams p;
-faal_defaults(&p);
-faal_set_params(f, &p);
-
-float v[2] = { imu.gyroX, imu.gyroY };
-faal_process(f, v, 2, dt);    /* 就地修改；3 轴传 3 */
-faal_free(f);
-```
-
-### 设置参数
-
-```c
-FaalParams p;
-faal_defaults(&p);            /* 先拿默认值，再改想要的字段 */
-p.hystFallTime   = 0.065f;
-p.peakDecayTime  = 0.065f;
-p.dropSensitivity = 1.0f;
-p.dropCurve       = 1.0f;
-faal_set_params(f, &p);
-```
-
-### 复位
-
-```c
-/* 设备断开、切换、重新校准时调用 */
-faal_reset(f);
-```
-
-### ⚠️ 在 JoyShockMapper (JSM) 中的最佳实践位置
-
-经过实际测试，**滤波器的插入位置对最终手感影响极大**。为了获得最佳的“非牛顿流体”防抖效果，请务必将 `faal_filter()` 放在以下位置：
-
-*   ✅ **正确位置：主线程空间转换（Gyro Space / 映射到鼠标 X/Y）之后，灵敏度计算（Sensitivity / Accel Curve 增益）之前。**
-    *   *原因*：此时信号已经是你真正想要移动的方向（X/Y），且没有被灵敏度增益放大误差。在这里处理，物理意义最准确。
-*   ❌ **错误位置：空间转换之前（处理原始 IMU 轴）。**
-    *   *原因*：原始轴受重力/姿态影响，滤波逻辑会把正常的倾斜误判为抖动，导致**手感极其奇怪，甚至出现剧烈抖动**。
-
----
-
-## 适用场景
-
-FAAL 特别适合以下场景：
-
-- ✅ **体感瞄准**（FPS、TPS 游戏中的陀螺仪鼠标控制）
-- ✅ **VR / AR 手柄**（双手 6DoF 追踪的姿态滤波）
-- ✅ **遥控器、空中鼠标**（低延迟 + 抗抖）
-- ✅ **手持云台、动作捕捉**（高精度姿态跟踪）
-
-不太适合：
-
-- ❌ **纯位置追踪**（FAAL 面向角速度信号）
-- ❌ **极低频信号**（< 5Hz，比如缓慢呼吸检测，FAAL 会被误认为"静止"而输出 0）
-- ❌ **高精度工业测量**（FAAL 有抑制机制，会丢失部分真实信号）
-
----
-
-## 与类似方案对比
-
-| 方案 | 帧率无关 | 自适应 | 甩枪防回弹 | 参数复杂度 |
-|---|---|---|---|---|
-| 一阶低通 | ❌ | ❌ | ❌ | 低 |
-| 卡尔曼滤波 | ✅ | ❌ | ❌ | 高 |
-| One Euro Filter | ✅ | ✅ | ❌ | 中 |
-| 死区 + 低通 | ❌ | ❌ | ❌ | 低 |
-| **FAAL** | ✅ | ✅ | ✅ | **中** |
-
-FAAL 相比 One Euro 的**额外价值**是"甩枪结束后主动保抑制"——这是 One Euro 本身不具备的能力。
-
-[![FAAL 滤波器实机演示](https://github.com/user-attachments/assets/7f4b978e-124c-4a89-aeef-b5cc84c22119)](https://www.bilibili.com/video/BV1iwxr6VE5q/)
-
----
-
-## 致谢
-
-FAAL 的设计受以下工作启发：
-
-- **One Euro Filter**（Casiez, Roussel, Vogel, CHI 2012）—— 自适应低通的基础
-- **《斯普拉遁》(Splatoon)** —— 非牛顿流体般的手感与场景化调参灵感
-- **JoyShockMapper** —— 体感瞄准的实践场景
-- **GyroWiki** —— 体感瞄准社区的参数调优经验
-
----
+- 离线 14,791 行 tuned：抑制 **49.30%**（3,870 / 7,835 active），87 个窗，p50 47.0 ms。
+- 真机 70.1 s（63,206 行，892 行/s）：抑制 **66.30%**，169 窗，p50 50 ms，bypassed = 0。
+- 数据保留：输出行 = 输入行（63,206），**99.4% 的行逐行变化**（重复 0.6%）；旧 delay1rev 33.7% 行是重复值。
+- 延迟：Δin↔Δout 互相关峰值在 **lag 0**（yaw 0.552；lag1 0.331）→ 数据零延迟。判官的判断/增益变化滞后 0–5 ms（不是数据延迟）。
+- ops（和 `ray_sync` corr=2 同开）：max **3840 / 4096**，余 ~6%；超 4096 会被引擎旁路（输出 = 原值）。
 
 ## 许可
 
-[MIT License](LICENSE) —— 随意使用、修改、商用。
-
----
-
-## 一句话总结
-
-**FAAL 是一个为体感瞄准打造的帧率无关、只做抑制的滤波器：用峰值跟踪算减速电平、用过零与矢量反转捕捉事件、用迟滞与冻结决定压制多久。平滑交给下游，延迟因此是一个可见、可单独决定的选择。**
-
----
-
-*如果你在使用中遇到问题或想贡献，欢迎提 Issue 或 PR。*
-
----
-
-## 这段历程：为什么最终把平滑拿掉了（2026-11-15 ~ 11-18）
-
-FAAL 最初是"平滑 + 抑制"两层：One Euro 负责压抖，峰值跟踪负责减速抑制。实测下来这套组合的矛盾无法在同一组参数下调和——**平滑的收益全在低速（静止不抖），代价全在高速（甩枪发黏）**，而体感瞄准要的恰恰是"低速稳、高速利落"。
-
-2026-11-15 把平滑层整体剥离后，结论很直接：**延迟从"参数取舍"变成"可见的固定值"**，实测"没有延迟了，视角地震还被大幅压制"。于是本项目定调：**FAAL 只做抑制，平滑交给宿主或下游**。
-
-此后几天都在打磨"抑制"这一件事，三次关键修正：
-
-1. **冻结只能由事件点火**（过零 / 矢量反转）。之前 drop 的电平也能点火，导致一次急停的减速把冻结续期，第二次甩枪正好落进窗口被钳住——这就是"吞枪"。
-2. **矢量反转修了两次**。原判据 `|sin θ|` 在干净的 180° 掉头上恒为 0，等于恰好瞎掉最该抓的动作；改成幅值比能抓，但会与过零重叠。最终做成 **双模式**：过零在场时退回 `|sin|` 当补强，过零缺席时用幅值比全权负责 180°。
-3. **发现"智能死区"**。矢量检测在静止时因方向不连贯而频繁触发，`hyst` 打满、输出归零——准星被"钉住"；而连贯的慢速微调几乎不触发，不被吃掉。这个性质不是设计出来的，是意外的副产品，但它比传统死区聪明，因此被单独记为待抽出的模块（`HANDOFF §23`）。
-
-`faal_B_rev_mag_v4.rhai` 是这一路线的第一个"手感对了"的版本：双模式 + 一次性触发 + 冻结门（过零缺席时，参考速度不足则只压不冻）。
-
-2026-11-24 的 `faal_B_rev_mag_v10.rhai` 把双模式又拆了一次，这次是按"谁在看 180°"分：
-
-- **过零在场**（`sign_thr > 0`）：反转退回 v1 的老判据 `|sin θ|`，**不吸收参考**——参考追赶期间可以连发，这是它力量感的来源；冻结门不生效，干净的 180° 交给过零。
-- **过零缺席**（`sign_thr = 0`）：幅值比判据全权负责，吸收参考做到"一次掉头一次触发"；`rev_freeze_dps` 生效，参考太慢时只压不冻。
-- 两模式共用的启动保护：前 50 ms 只压不冻，避免刚建实例时的假触发直接把画面冻住。
-
-v4 的手感问题出在"过零在场时也吸收参考"：它把连发带来的那股力削掉了；而 v10 让两种模式各管各的，切层换手感，而不是一套折中。
+MIT，见 [LICENSE](LICENSE)。Copyright (c) 2026 chen331269

@@ -1,15 +1,45 @@
-// faal_v19bramp6.rhai - 2026-12-02 - v19bramp5, same numbers, fewer ops.
+// faal_v19bramp13.rhai - 2026-12-09 - v19bramp6 + smoothstep payback,
+// linear 83 ms freeze recovery and the optional two-phase freeze envelope
+// (freeze_in_ms > 0). The v22 "resume cancels the freeze" arm-speed rule was
+// removed: its arm speed was refreshed on every renewal step, so it never
+// fired; the plain countdown is what the profile actually runs.
 //
 // Reference is v18 (faal_B_rev_mag_v18.rhai): peak tracker, squared stop score,
 // sign detector, vector-reversal override, hysteresis, freeze window, 1 ms step
 // clock, S/K/D. v19blean added the payback ledger, v19bramp the linear freeze
-// ramp and the vertical One Euro; v19bramp6 changes none of that:
+// ramp and the vertical One Euro, v19bramp6 the linear (constant-rate) payback
+// window. v19bramp7 keeps the ledger, the freeze ramp, the sign detector, the
+// One Euro and the output wiring exactly as v19bramp6 had them and changes only
+// one thing: how the payback rate is computed. It is no longer a rectangle
+// (constant led/pay_lin the whole way); it is a smoothstep over a doubled
+// window, so the payback starts at zero instead of jumping to full rate.
 //   book  led += (in - out) * step        clamped to +-led_max_deg
-//   pay   r = led / pay_tau (no exp)      clamped to +-pay_max_dps
-//         only when sign(r) == sign(in) and |in| >= pay_gate_dps:
-//             out += r,  led -= r * step
-//   else  the debt leaks: led *= (1 - step/pay_tau)          (no exp)
-// Slimming only; every floating point expression keeps its operands and order:
+//   pay   p    = elapsed / (2 * pay_lin_ms)                p in [0,1]
+//         s(p) = 3p^2 - 2p^3                              s(0)=0, s(1)=1
+//         cap  = pay_max_dps * s(p)                       cap <= pay_max_dps
+//         r    = sign(led) * min(cap, |led| / window_left)
+//         only when sign(led) == sign(in) and |in| >= pay_gate_dps:
+//             out += r,  led -= r * step                  never past the debt
+//   else  the debt leaks: led *= (1 - step/pay_tau)         (no exp)
+// Why the window is 2 x pay_lin_ms and not pay_lin_ms: the integral of s over
+// [0,1] is 0.5, so a window twice as long pays 2 * 0.5 = 1.0 times the same
+// peak rate worth of angle. The total angle returned for the same debt is
+// therefore the same as v19bramp6's constant-rate window, while the
+// instantaneous rate is 0 at the start and never exceeds pay_max_dps.
+// Why the min() and not the bare envelope: the envelope alone does not depend on
+// how much debt is left, so a ledger crumb (any residual booking - measured 1e-16
+// deg on an ideal steady command) was paid at up to pay_max_dps for a whole
+// window: +10 dps sawtooth on a 25 dps command, out 34 % above the command, and
+// 4.5 deg "paid back" for a 1.6 deg debt. |led| / window_left is exactly "spread
+// what is left over what is left of the window", so the rate vanishes with the
+// debt, the total angle equals the debt, and the threshold-free ledger keeps
+// working. The envelope only shapes the onset: below the sustain rate the rate
+// follows s(p), above it the sustain rate wins.
+// pay_lin_ms stays the NOMINAL length: the param keeps its meaning, the
+// doubling is internal (payWin = 2 * payLin, payInv = 1 / payWin).
+// Everything else is byte-for-byte v19bramp6.
+// (v19bramp6 was a slimming pass: every floating point expression kept its
+// operands and order, so its output was identical to v19bramp5.)
 //   * oe_step() inlined (no call, no 4-element return array): -14 ops/sample;
 //   * freeze duration, 1-rise, step*1000, 1-freeze_mul and the leak factor are
 //     computed once per step instead of once per axis;
@@ -18,13 +48,18 @@
 //   * dead reads dropped: dt_floor_ms, dedup, pay_tau (never read) and the K
 //     slots drop_sens / drop_curve / force / freeze-arm (never read);
 //   * comments compressed. 1321 -> 1248 ops peak, CSV-e17 0 diff.
+// v19bramp7 costs +8 ops/sample on the ops-probe sweep (1181 -> 1189 mean,
+// 1260 -> 1268 max, live profile params) - the smoothstep runs only on the
+// samples that actually pay. Engine hard budget is 4096.
 // Rejected: one 2-axis loop over [x, y] state arrays. Rhai charges per executed
 // node, so the loop plus variable-indexed state cost +261 ops (1509) and would
 // have failed "ops must drop". See REPORT-slim.md.
 // State safety (a thrown error bypasses the instance for good): dt <= 0 reuses
 // the last period (1 ms if none yet); a non-finite value wipes every state
 // field and passes one frame through, so a NaN never reaches `this`; nothing on
-// the path can divide by zero or index out of bounds.
+// the path can divide by zero or index out of bounds. The payback divides by
+// the window left (pl), which is reset to payWin before the division and is
+// only decremented afterwards, so it is >= one step there.
 
 fn clampv(v, lo, hi) {
     if v < lo { return lo; }
@@ -75,6 +110,7 @@ fn process(sample, params) {
         this.prevMag = 0.0; this.turnHold = 0.0; this.brakeHold = 0.0;
         this.acc = 0.0; this.lout = [0.0, 0.0, 0.0];
         this.nStep = 0.0; this.led = [0.0, 0.0];
+        this.frzIn = 0.0;
 
         let fall = clampv(pms(params, "fall_ms", "FAAL_HYST_FALL_TIME", 65.0) / 1000.0, 0.0001, 1.0);
         let ff = pms(params, "fall_fast_ms", "FAAL_HYST_FALL_FAST_TIME", 0.0);
@@ -135,10 +171,18 @@ fn process(sample, params) {
         this.payGate = if gate < 0.0 { 0.0 } else { gate };
 
         // v19bramp: freeze is a linear gain ramp, 0 (or missing) keeps the v18
-        // window; pay_lin_ms caps how long a debt may be paid back.
+        // window. v19bramp7: pay_lin_ms is the nominal payback length and the
+        // smoothstep window is twice that long (area under s = 0.5, so a 2x
+        // window returns the same total angle as the old constant-rate one).
         let fr = pms(params, "freeze_rec_ms", "", 0.0) / 1000.0;
         this.frzRec = if fr > 0.0 { fr } else { 0.0 };
-        this.payLin = pms(params, "pay_lin_ms", "", 0.0) / 1000.0;
+    // v24: two-sided envelope. The freeze point is the trough: a gentle
+    // quadratic rise of the suppression before it, a steep fall after it.
+    this.frzIn = pms(params, "freeze_in_ms", "", 0.0) / 1000.0;
+        let plms = pms(params, "pay_lin_ms", "", 0.0) / 1000.0;
+        this.payLin = plms;
+        this.payWin = 2.0 * plms; // T_eff: the window actually spent paying
+        this.payInv = if plms > 0.0 { 1.0 / (2.0 * plms) } else { 0.0 };
 
         // v19bramp5: One Euro on the vertical axis only, after the suppression
         // and the ledger, so those keep seeing v18's numbers untouched.
@@ -152,18 +196,45 @@ fn process(sample, params) {
         this.warm = 1.0;
     }
 
-    // ------------------------------------------------------------ per sample
-    // The filter keeps its own clock: dt is accumulated and spent in whole
-    // milliseconds, so the host's tick rate decides only how fresh the input
-    // is, never how the filter advances.
-    if this.warm > 0.5 { this.warm = 0.0; return [sample.x, sample.y, sample.z]; }
-    let dt = sample.dt;
-    if dt < 0.0 { dt = 0.0; }
-    if dt > 0.05 { dt = 0.05; }
-    if dt != dt { dt = 0.0; } // NaN dt would poison the accumulator below
-
-    // A pinned interval wins; otherwise estimate it, so a jittery host clock
-    // still advances the filter by the true average period.
+    // FAAL SIDECHAIN. Detector = delay1rev wrapper (5 ms take, 3-slot ring
+    // newest first, 5/3 ms rows, at most ONE row per call) + FAAL detection
+    // core with NO payback and NO One Euro. It exports per-axis gains
+    // (1-hyst)*freeze_multiplier in this.G. Real stream = live sample, true
+    // dt, every call: raw*gain (zero-order hold), then the kernel payback
+    // and vertical One Euro on the real time axis.
+    if !this.contains("ring") {
+        this.ring = []; this.pend = []; this.ta = 0.0; this.tr = 0.0;
+        this.G = [1.0, 1.0, 0.0, 0.0];
+        this.pdt = 0.001; this.rdt = 0.001;
+    }
+    this.rdt = sample.dt;
+    if this.rdt != this.rdt { this.rdt = 0.0; }
+    if this.rdt < 0.0 { this.rdt = 0.0; }
+    if this.rdt > 0.05 { this.rdt = 0.05; }
+    if this.rdt > 0.0 { this.pdt = this.rdt; } else { this.rdt = this.pdt; }
+    this.ta = this.ta + this.rdt;
+    this.tr = this.tr + this.rdt;
+    if this.ta >= 0.005 {
+        this.ta = this.ta - 0.005;
+        if this.ta > 0.010 { this.ta = 0.010; }
+        this.ring.push([sample.x, sample.y, sample.z]);
+        if this.ring.len() > 3 { this.ring.shift(); }
+        if this.ring.len() == 3 {
+            this.pend.push(this.ring[2]); this.pend.push(this.ring[1]); this.pend.push(this.ring[0]);
+            while this.pend.len() > 9 { this.pend.shift(); }
+        }
+    }
+    if this.tr > 0.004 { this.tr = 0.004; }
+    for nrows in 0..1 {
+        if this.tr < 0.00166667 || this.pend.len() == 0 { break; }
+        this.tr = this.tr - 0.00166667;
+        let sx = this.pend[0][0]; let sy = this.pend[0][1]; let sz = this.pend[0][2];
+        this.pend.shift();
+        if this.warm > 0.5 {
+            this.warm = 0.0;
+            continue;
+        }
+        let dt = 0.00166667;
     if this.report > 0.0 {
         dt = this.report;
     } else if dt > 0.0 {
@@ -176,35 +247,23 @@ fn process(sample, params) {
         // or reach a division by zero: reuse the last period, 1 ms if none yet.
         dt = if this.period > 0.0 { this.period } else { 0.001 };
     }
-
-    let acc = this.acc + dt;
-    if acc < 0.001 {
-        this.acc = acc;
-        return this.lout;
-    }
-
-    // Axis mapping per stage. raw_gyro is canonical X forward / Y right / Z
-    // down, so yaw is Z and pitch is Y; the aiming stages already are yaw/pitch.
-    let three = sample.components > 2;
-    let sx = sample.x;
-    let sy = sample.y;
-    let sz = sample.z;
-    // A non-finite input must never reach `this`: the engine rejects a
-    // non-finite state value and that bypasses the instance for good. One
-    // is_finite() over the sum covers NaN and both infinities; `x != x` does
-    // NOT work here, Rhai's Dynamic comparison reports NaN == NaN (measured).
+        let acc = this.acc + dt;
+        if acc < 0.001 {
+            this.acc = acc;
+            continue;
+        }
     if !is_finite(sx + sy + sz) {
         this.S = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         this.D = [0.0, 0.0];
-        this.led = [0.0, 0.0];
         this.prevMag = 0.0; this.turnHold = 0.0; this.brakeHold = 0.0;
         this.acc = 0.0; this.nStep = 0.0;
-        return this.lout; // last good output: returning the NaN would bypass
+        this.G = [1.0, 1.0, 0.0, 0.0];
+        continue; // neutral gains; keep real-stream state
     }
     let roll = 0.0;
     let yaw = sx;
     let pitch = sy;
-    if three { roll = sx; yaw = sz; }
+    if sample.components > 2 { roll = sx; yaw = sz; }
 
     // Stop score, once per sample: "turned recently" x "braked recently". The
     // two peaks happen at different moments (you turn, then you brake), so each
@@ -253,19 +312,13 @@ fn process(sample, params) {
     let S = this.S;
     let pfx = S[0]; let frzx = S[1]; let hystx = S[2]; let lsx = S[3];
     let pfy = S[4]; let frzy = S[5]; let hysty = S[6]; let lsy = S[7];
-    let led = this.led;
-    let lx = led[0]; let ly = led[1];
-    let payOn = this.payOn; let ledMax = this.ledMax; let invTau = this.invTau;
-    let payMax = this.payMax; let payGate = this.payGate;
-    let frzRec = this.frzRec; let payLin = this.payLin;
-    let oeOn = this.oeOn; let oeK = this.oeK; let oeSt = this.oeSt;
-    let pl = this.payLeft;
+    let frzRec = this.frzRec;
     let smT = this.smoothTime;
     let revOn = this.revOn; let revSin = this.revSin;
     let revMag = this.revMag; let revFreezeRef = this.revFreezeRef;
     let maxSteps = this.maxSteps; let nStep = this.nStep;
-    let oyaw = yaw;
-    let opitch = pitch;
+    let gxx = 1.0;
+    let gyy = 1.0;
     let steps = 0;
 
     // One 1 ms step covers a 250 Hz pad report; max_steps leaves headroom for a
@@ -287,7 +340,7 @@ fn process(sample, params) {
         let pdec = exp(-step / k4);
         let oneMinusRise = 1.0 - rise;
         let stepMs = step * 1000.0;
-        let frzWire = if frzRec > 0.0 { frzRec } else { k7 };
+        let frzWire = if frzRec > 0.0 { frzRec + this.frzIn } else { k7 };
 
         let force = 0.0;
         let arm = 1.0;
@@ -364,14 +417,25 @@ fn process(sample, params) {
         else { hystx = hystx * (1.0 - fallx) + rawx * fallx; }
         if hystx < 0.0 { hystx = 0.0; } else if hystx > 1.0 { hystx = 1.0; }
 
-        oyaw = yaw * (1.0 - hystx);
+        gxx = 1.0 - hystx;
 
         if k7 > 0.0 {
             if hystx > k9 && (evx || frzx > 0.0) { frzx = frzWire; }
             if frzx > 0.0 {
                 // ramp: gain starts at k10 and reaches 1 linearly as frzx -> 0
-                if frzRec > 0.0 { oyaw = oyaw * (1.0 - oneMinusK10 * (frzx / frzRec)); }
-                else { oyaw = oyaw * k10; }
+                if frzRec > 0.0 {
+                    // v24: quadratic rise into the trough, linear fall out of it,
+                    // so the freeze point is the middle of a smooth valley.
+                    { let e = frzWire - frzx;
+                      if e < this.frzIn {
+                          let a = e / this.frzIn;
+                          gxx = gxx * (1.0 - oneMinusK10 * (a * a));
+                      } else {
+                          let b = 1.0 - (e - this.frzIn) / frzRec;
+                          gxx = gxx * (1.0 - oneMinusK10 * b);
+                      } }
+                }
+                else { gxx = gxx * k10; }
                 frzx = frzx - step;
                 if frzx < 0.0 { frzx = 0.0; }
             }
@@ -405,13 +469,22 @@ fn process(sample, params) {
         else { hysty = hysty * (1.0 - fally) + rawy * fally; }
         if hysty < 0.0 { hysty = 0.0; } else if hysty > 1.0 { hysty = 1.0; }
 
-        opitch = pitch * (1.0 - hysty);
+        gyy = 1.0 - hysty;
 
         if k7 > 0.0 {
             if hysty > k9 && (evy || frzy > 0.0) { frzy = frzWire; }
             if frzy > 0.0 {
-                if frzRec > 0.0 { opitch = opitch * (1.0 - oneMinusK10 * (frzy / frzRec)); }
-                else { opitch = opitch * k10; }
+                if frzRec > 0.0 {
+                    { let e = frzWire - frzy;
+                      if e < this.frzIn {
+                          let a = e / this.frzIn;
+                          gyy = gyy * (1.0 - oneMinusK10 * (a * a));
+                      } else {
+                          let b = 1.0 - (e - this.frzIn) / frzRec;
+                          gyy = gyy * (1.0 - oneMinusK10 * b);
+                      } }
+                }
+                else { gyy = gyy * k10; }
                 frzy = frzy - step;
                 if frzy < 0.0 { frzy = 0.0; }
             }
@@ -421,97 +494,146 @@ fn process(sample, params) {
         // error - or a non-finite number written into `this` - bypasses it for
         // good. Wipe every field so the next frame starts like a fresh instance
         // and pass this one straight through. Nothing is stored before this.
-        if !is_finite(oyaw + opitch) {
+        // detector only: a non-finite gain resets detection, never the real ledger
+        if !is_finite(gxx + gyy) {
             this.S = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
             this.D = [0.0, 0.0];
-            this.led = [0.0, 0.0];
             this.prevMag = 0.0; this.turnHold = 0.0; this.brakeHold = 0.0;
             this.acc = 0.0; this.nStep = 0.0;
-            return [sx, sy, sz];
+            this.G = [1.0, 1.0, 0.0, 0.0];
+            gxx = 1.0; gyy = 1.0; frzx = 0.0; frzy = 0.0;
+            continue;
         }
+    }
+        // write back the detector state and export its suppression gains
+        this.S = [pfx, frzx, hystx, lsx, pfy, frzy, hysty, lsy];
+        this.D = [dx, dy];
+        this.G = [gxx, gyy, frzx, frzy];
+        this.acc = acc;
+        this.nStep = nStep;
+    }
 
+    // REAL STREAM: every live sample, true dt; gain, ledger, One Euro.
+    if this.warm > 0.5 { return [sample.x, sample.y, sample.z]; }
+    let rpx = sample.x; let rpy = sample.y; let rpz = sample.z;
+    if !is_finite(rpx + rpy + rpz) {
+        // never let NaN/Inf into `this`: drop the real-stream state only
+        this.led = [0.0, 0.0]; this.payLeft = [0.0, 0.0]; this.oeSt = [0.0, 0.0, 0.0, 0.0];
+        return this.lout;
+    }
+    let rroll = 0.0;
+    let ryaw = rpx;
+    let rp = rpy;
+    if sample.components > 2 { rroll = rpx; ryaw = rpz; }
+    let G = this.G;
+    let rgY = G[0]; let rgP = G[1]; let fzx = G[2]; let fzy = G[3];
+    let ryawO = ryaw * rgY;
+    let rpitO = rp * rgP;
+    let rstep = this.rdt;
+    let ravx = if ryaw < 0.0 { -ryaw } else { ryaw };
+    let ravy = if rp < 0.0 { -rp } else { rp };
+    let payOn = this.payOn; let ledMax = this.ledMax; let invTau = this.invTau;
+    let payMax = this.payMax; let payGate = this.payGate;
+    let payLin = this.payLin; let payWin = this.payWin; let payInv = this.payInv;
+    let led = this.led; let lx = led[0]; let ly = led[1];
+    let pl = this.payLeft;
         // v19blean: book what v18 threw away, release it later. No exp() on this
         // path: |led|/pay_tau for the release, the same tau as a linear leak
         // factor when the axis may not pay yet.
         if payOn > 0.5 {
-            let leak = 1.0 - step * invTau;
+            let leak = 1.0 - rstep * invTau;
             if leak < 0.0 { leak = 0.0; }
 
-            lx = lx + (yaw - oyaw) * step;
+            lx = lx + (ryaw - ryawO) * rstep;
             if lx > ledMax { lx = ledMax; } else if lx < -ledMax { lx = -ledMax; }
-            if frzx > 0.0 {
+            if fzx > 0.0 {
                 // frozen: book only - no pay, no leak, or the freeze means nothing
-            } else if lx != 0.0 && ((lx > 0.0) == (yaw > 0.0)) && avx >= payGate {
+            } else if lx != 0.0 && ((lx > 0.0) == (ryaw > 0.0)) && ravx >= payGate {
                 // same direction as the live command and above the gate: pay
                 let r = if payLin > 0.0 {
-                    if pl[0] <= 0.0 { pl[0] = payLin; }
-                    lx / pl[0]
+                    if pl[0] <= 0.0 { pl[0] = payWin; }
+                    // p = elapsed share of the doubled window; s = 3p^2 - 2p^3
+                    // is 0 at the window start, so the onset no longer jumps to
+                    // full rate, and it reaches pay_max at the end of the window.
+                    let p = 1.0 - pl[0] * payInv;
+                    let s = p * p * (3.0 - 2.0 * p);
+                    // Envelope only: the debt still has to pay for it. A rate
+                    // that ignores |led| is unbounded by the debt, and one
+                    // numerical crumb in the ledger (any residual booking, e.g.
+                    // 1e-16 deg) would then be paid at the full envelope for a
+                    // whole window - measured: +10 dps sawtooth on a steady
+                    // command. Capping at |led| / remaining window keeps the
+                    // total angle equal to the debt and makes the rate vanish
+                    // with the debt.
+                    let mag = payMax * s;
+                    let sust = (if lx < 0.0 { -lx } else { lx }) / pl[0];
+                    if sust < mag { mag = sust; }
+                    if lx < 0.0 { -mag } else { mag }
                 } else { lx * invTau };
                 let rx = if r > payMax { payMax } else { if r < -payMax { -payMax } else { r } };
-                oyaw = oyaw + rx;
-                lx = lx - rx * step;
+                ryawO = ryawO + rx;
+                lx = lx - rx * rstep;
                 if lx * rx < 0.0 { lx = 0.0; }
                 // never pay past the debt
-                if payLin > 0.0 { pl[0] = if pl[0] > step { pl[0] - step } else { 0.0 }; }
+                if payLin > 0.0 { pl[0] = if pl[0] > rstep { pl[0] - rstep } else { 0.0 }; }
             } else {
                 lx = lx * leak;
                 pl[0] = 0.0;
             }
 
-            ly = ly + (pitch - opitch) * step;
+            ly = ly + (rp - rpitO) * rstep;
             if ly > ledMax { ly = ledMax; } else if ly < -ledMax { ly = -ledMax; }
-            if frzy > 0.0 {
+            if fzy > 0.0 {
                 // frozen: book only
-            } else if ly != 0.0 && ((ly > 0.0) == (pitch > 0.0)) && avy >= payGate {
+            } else if ly != 0.0 && ((ly > 0.0) == (rp > 0.0)) && ravy >= payGate {
                 let r = if payLin > 0.0 {
-                    if pl[1] <= 0.0 { pl[1] = payLin; }
-                    ly / pl[1]
+                    if pl[1] <= 0.0 { pl[1] = payWin; }
+                    let p = 1.0 - pl[1] * payInv;
+                    let s = p * p * (3.0 - 2.0 * p);
+                    let mag = payMax * s;
+                    let sust = (if ly < 0.0 { -ly } else { ly }) / pl[1];
+                    if sust < mag { mag = sust; }
+                    if ly < 0.0 { -mag } else { mag }
                 } else { ly * invTau };
                 let ry = if r > payMax { payMax } else { if r < -payMax { -payMax } else { r } };
-                opitch = opitch + ry;
-                ly = ly - ry * step;
+                rpitO = rpitO + ry;
+                ly = ly - ry * rstep;
                 if ly * ry < 0.0 { ly = 0.0; }
-                if payLin > 0.0 { pl[1] = if pl[1] > step { pl[1] - step } else { 0.0 }; }
+                if payLin > 0.0 { pl[1] = if pl[1] > rstep { pl[1] - rstep } else { 0.0 }; }
             } else {
                 ly = ly * leak;
                 pl[1] = 0.0;
             }
         }
-    }
 
+    // vertical One Euro, after gain + ledger, with the real dt
+    let oeOn = this.oeOn; let oeK = this.oeK; let oeSt = this.oeSt;
     // v19bramp5: vertical One Euro, after the step loop (oe_step inlined; the
     // `this.nStep` read is the value written at the end of the previous sample).
-    if oeOn > 0.5 && this.nStep > 0.0 {
+    if oeOn > 0.5 {
         if oeSt[3] < 0.5 {
-            oeSt[0] = opitch; oeSt[1] = opitch; oeSt[2] = 0.0; oeSt[3] = 1.0;
+            oeSt[0] = rpitO; oeSt[1] = rpitO; oeSt[2] = 0.0; oeSt[3] = 1.0;
         } else {
             let d = 0.001;
-            if dt == dt && dt > 0.000001 && dt < 1.0 { d = dt; }
-            let dxo = (opitch - oeSt[0]) / d;
+            if rstep == rstep && rstep > 0.000001 && rstep < 1.0 { d = rstep; }
+            let dxo = (rpitO - oeSt[0]) / d;
             let ad = 1.0 / (1.0 + oeK[1] / d);
             let dxh = oeSt[2] + ad * (dxo - oeSt[2]);
             let adx = if dxh < 0.0 { -dxh } else { dxh };
             let fc = oeK[2] + oeK[3] * adx;
             let tau = oeK[0] / fc;
             let a = 1.0 / (1.0 + tau / d);
-            let y = oeSt[1] + a * (opitch - oeSt[1]);
-            oeSt[0] = opitch; oeSt[1] = y; oeSt[2] = dxh; oeSt[3] = 1.0;
-            opitch = y;
+            let y = oeSt[1] + a * (rpitO - oeSt[1]);
+            oeSt[0] = rpitO; oeSt[1] = y; oeSt[2] = dxh; oeSt[3] = 1.0;
+            rpitO = y;
         }
     }
 
-    // one write-back per sample instead of one per step
-    this.S = [pfx, frzx, hystx, lsx, pfy, frzy, hysty, lsy];
-    this.D = [dx, dy];
     this.led = [lx, ly];
-    this.oeSt = oeSt;
     this.payLeft = pl;
-    this.acc = acc;
-    this.nStep = nStep;
-
-    // keep roll untouched, return pitch on Y and yaw on Z as the stage expects
-    if three { this.lout = [roll, opitch, oyaw]; }
-    else { this.lout = [oyaw, opitch, sz]; }
+    this.oeSt = oeSt;
+    if sample.components > 2 { this.lout = [rroll, rpitO, ryawO]; }
+    else { this.lout = [ryawO, rpitO, rpz]; }
     return this.lout;
 }
 

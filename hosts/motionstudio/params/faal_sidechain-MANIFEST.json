@@ -1,9 +1,17 @@
 {
+  "script": {
+    "file": "faal_sidechain.rhai",
+    "bytes": 32311,
+    "sha256": "114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae",
+    "stage": "before_builtin",
+    "requires_accel": true,
+    "rhai_api_version": 1
+  },
   "layers": [
     {
       "api_version": 1,
       "filter_id": "0d92bb3b-52a0-44f9-b913-657c92cfbd1a",
-      "filter_name": "faal ramp6",
+      "filter_name": "faal_sidechain",
       "layer": "base",
       "params": {
         "FAAL_DIR_CHANGE_ANGLE_RAD": 0.725,
@@ -17,7 +25,7 @@
         "FAAL_SMOOTH_TIME_SEC": 0.0075,
         "freeze_in_ms": 0.0,
         "freeze_mul": 0.1,
-        "freeze_rec_ms": 83.0,
+        "freeze_rec_ms": 83.3333,
         "led_max_deg": 0.8,
         "max_steps": 1.0,
         "oe_on": 1.0,
@@ -25,19 +33,19 @@
         "pay_lin_ms": 75.0,
         "pay_max_dps": 1.0,
         "report_ms": 0.0,
-        "rev_freeze_dps": 90.0,
+        "rev_freeze_dps": 120.0,
         "suppress_thr": 0.55,
         "y_beta": 0.02,
         "y_dcutoff_hz": 1.0,
         "y_min_cutoff_hz": 10.0
       },
-      "source_sha256": "d1fcd105e2ef0f43ee8ddcf293e2f654b7417561c1d1b28f9a02e68d5c4b96b3",
+      "source_sha256": "114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae",
       "stage": "before_builtin"
     },
     {
       "api_version": 1,
       "filter_id": "0d92bb3b-52a0-44f9-b913-657c92cfbd1a",
-      "filter_name": "faal ramp6",
+      "filter_name": "faal_sidechain",
       "layer": "ads",
       "params": {
         "FAAL_DIR_CHANGE_ANGLE_RAD": 0.725,
@@ -51,7 +59,7 @@
         "FAAL_SMOOTH_TIME_SEC": 0.0075,
         "freeze_in_ms": 0,
         "freeze_mul": 0.1,
-        "freeze_rec_ms": 83,
+        "freeze_rec_ms": 83.3333,
         "led_max_deg": 0.8,
         "max_steps": 1,
         "oe_on": 1,
@@ -59,19 +67,19 @@
         "pay_lin_ms": 75,
         "pay_max_dps": 1,
         "report_ms": 0,
-        "rev_freeze_dps": 90,
+        "rev_freeze_dps": 120,
         "suppress_thr": 0.55,
         "y_beta": 0.02,
         "y_dcutoff_hz": 1,
         "y_min_cutoff_hz": 10
       },
-      "source_sha256": "d1fcd105e2ef0f43ee8ddcf293e2f654b7417561c1d1b28f9a02e68d5c4b96b3",
+      "source_sha256": "114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae",
       "stage": "before_builtin"
     },
     {
       "api_version": 1,
       "filter_id": "0d92bb3b-52a0-44f9-b913-657c92cfbd1a",
-      "filter_name": "faal ramp6",
+      "filter_name": "faal_sidechain",
       "layer": "fire",
       "params": {
         "FAAL_DIR_CHANGE_ANGLE_RAD": 0.725,
@@ -85,7 +93,7 @@
         "FAAL_SMOOTH_TIME_SEC": 0.0075,
         "freeze_in_ms": 0,
         "freeze_mul": 0.1,
-        "freeze_rec_ms": 83,
+        "freeze_rec_ms": 83.3333,
         "led_max_deg": 0.8,
         "max_steps": 1,
         "oe_on": 1,
@@ -93,26 +101,15 @@
         "pay_lin_ms": 75,
         "pay_max_dps": 1,
         "report_ms": 0,
-        "rev_freeze_dps": 90,
+        "rev_freeze_dps": 120,
         "suppress_thr": 0.55,
         "y_beta": 0.02,
         "y_dcutoff_hz": 1,
         "y_min_cutoff_hz": 10
       },
-      "source_sha256": "d1fcd105e2ef0f43ee8ddcf293e2f654b7417561c1d1b28f9a02e68d5c4b96b3",
+      "source_sha256": "114248726c4d2274ebc5c53f1aa33b2974ae5b49be72c3f019014462167028ae",
       "stage": "before_builtin"
     }
   ],
-  "profile": {
-    "bytes": 193386,
-    "path": "C:\\Users\\33126\\AppData\\Roaming\\io.hotuns.motionstudio\\profiles\\99ae1455-43be-4f6c-9e53-59c91fb01c61.toml",
-    "sha256": "ce3d8ae7706664f31dcd56dbd7549c2df39862a87beb631e8c98a78bc8f903df"
-  },
-  "script": {
-    "bytes_lf": 30785,
-    "disk_path": "C:\\Users\\33126\\Documents\\deepseek-harness\\default-workspace\\exec\\30-tools\\faal-rhai\\faal_ramp13.rhai",
-    "note": "on-disk copy is the same 627 lines with CRLF",
-    "sha256_disk_crlf": "03957ee5757c9b49027d88e0ab0161e8813f1c9b1b08b380de6a760001368d4f",
-    "sha256_lf": "d1fcd105e2ef0f43ee8ddcf293e2f654b7417561c1d1b28f9a02e68d5c4b96b3"
-  }
+  "note": "params copied verbatim from the active profile (root / layer 0 = 开镜层 / layer 1 = 开火层) on 2026-12-17"
 }
