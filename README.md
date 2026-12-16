@@ -43,6 +43,7 @@ out = in × (1 − hyst) × freeze_mult
 | `hosts/motionstudio/params/faal_sidechain-MANIFEST.json` | 三层 + sha256 + stage 的清单 |
 | `hosts/motionstudio/README.md` | 怎么装、三层怎么填、参数表 |
 | `docs/sidechain.md` | 原理、实现细节、实测数据、风险 |
+| `docs/algorithm.md` | **为什么**：每个阶段为何这样处理、为何这样运转 |
 | `hosts/motionstudio/faal_ps_world_v1.rhai` | 旧的 3D（world-space，raw_gyro 阶段）脚本——仅保留，未跟进新参数 |
 | `LICENSE` | MIT |
 
