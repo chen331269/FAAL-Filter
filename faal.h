@@ -1,7 +1,7 @@
 /* faal.h - FAAL side-chain, C99 single-header (MIT, (c) 2026 chen331269).
  *
  * Side-chain semantics (same as hosts/motionstudio/faal_sidechain.rhai):
- *  - judge stream: every 5 ms take the current sample into a 3-slot ring; the
+ *  - judge stream: every 5 ms it copies the current sample into a 3-slot ring; the
  *    full ring is replayed newest-first (3 rows at 1.667 ms per row, at most
  *    one row per call) through the FAAL detector (stop score, sign crossing,
  *    vector reversal, hyst, freeze window). It only exports per-axis gains.

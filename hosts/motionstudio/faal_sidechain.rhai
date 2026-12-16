@@ -198,7 +198,7 @@ fn process(sample, params) {
         this.warm = 1.0;
     }
 
-    // FAAL SIDECHAIN. Detector = delay1rev wrapper (5 ms take, 3-slot ring
+    // FAAL SIDECHAIN. Detector = delay1rev wrapper (a snapshot every 5 ms, 3-slot ring
     // newest first, 5/3 ms rows, at most ONE row per call) + FAAL detection
     // core with NO payback and NO One Euro. It exports per-axis gains
     // (1-hyst)*freeze_multiplier in this.G. Real stream = live sample, true

@@ -1,8 +1,8 @@
 {
   "script": {
     "file": "faal_sidechain.rhai",
-    "bytes": 32529,
-    "sha256": "a4d34f26a110b76a6434c46510bc29462ea9cb06c8bb2653bff07d44826490bc",
+    "bytes": 32541,
+    "sha256": "af46d76485010762ceacbdd0fd7048cad730eb5536be5ae1e6394d808f0135b2",
     "stage": "before_builtin",
     "requires_accel": true,
     "rhai_api_version": 1,

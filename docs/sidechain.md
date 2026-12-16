@@ -1,6 +1,6 @@
 # FAAL 侧链版（side-chain）：原理与实测
 
-> 2026-12-17。主脚本 `hosts/motionstudio/faal_sidechain.rhai`（32,529 B，sha256 `a4d34f26…90bc`）。脚本默认值 = 基础层；开镜层只覆盖 `FAAL_SIGN_CHANGE_THR=0`；开火层再覆盖 `FAAL_ENABLE_VECTOR_REVERSAL=0`。
+> 2026-12-17。主脚本 `hosts/motionstudio/faal_sidechain.rhai`（32,541 B，sha256 `af46d764…35b2`）。脚本默认值 = 基础层；开镜层只覆盖 `FAAL_SIGN_CHANGE_THR=0`；开火层再覆盖 `FAAL_ENABLE_VECTOR_REVERSAL=0`。
 
 ## 1. 一句话
 

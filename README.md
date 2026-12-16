@@ -78,7 +78,7 @@ out = in × (1 − hyst) × freeze_mult
 
 | 路径 | 内容 |
 |---|---|
-| `hosts/motionstudio/faal_sidechain.rhai` | **主脚本**（Rhai，`before_builtin` 阶段）。32,529 B，sha256 `a4d34f26a110b76a6434c46510bc29462ea9cb06c8bb2653bff07d44826490bc`。**默认值 = 基础层** |
+| `hosts/motionstudio/faal_sidechain.rhai` | **主脚本**（Rhai，`before_builtin` 阶段）。32,541 B，sha256 `af46d76485010762ceacbdd0fd7048cad730eb5536be5ae1e6394d808f0135b2`。**默认值 = 基础层** |
 | `hosts/motionstudio/params/faal_sidechain-base.json` | 基础层：`{}`（留空 = 脚本默认） |
 | `hosts/motionstudio/params/faal_sidechain-ads.json` | 开镜层：`{"FAAL_SIGN_CHANGE_THR": 0}` |
 | `hosts/motionstudio/params/faal_sidechain-fire.json` | 开火层：`{"FAAL_SIGN_CHANGE_THR": 0, "FAAL_ENABLE_VECTOR_REVERSAL": 0}` |
